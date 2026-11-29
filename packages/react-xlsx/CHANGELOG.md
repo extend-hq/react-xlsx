@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.4
+
+- Preserve solid conditional-format fill colors when exporting XLSX workbooks.
+- Fix a calculation failure at 5,000 or more formulas in single-threaded WebAssembly.
+
 ## 0.24.3
 
 - Right-click a hidden row or column marker and choose **Unhide** to reveal its range without moving the current selection.
