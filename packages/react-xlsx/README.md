@@ -792,6 +792,39 @@ Actions can contain recursive `children`; custom renderers should render them as
 
 Default styling uses a compact, conventional context menu and follows the document theme. Submenus inherit the same style variables and custom class. Override `.react-xlsx-context-menu`, `.react-xlsx-context-menu-item`, `.react-xlsx-context-menu-separator`, and `.react-xlsx-context-menu-shortcut`, set `--xlsx-menu-radius` and `--xlsx-menu-padding` to resize the menu while keeping item corners concentric (items use the radius minus the padding), or set `--xlsx-context-menu-background`, `--xlsx-context-menu-color`, `--xlsx-context-menu-border`, `--xlsx-context-menu-hover`, `--xlsx-context-menu-muted`, and `--xlsx-context-menu-danger` through `contextMenuStyle`. The menu is portaled to the document body, so use its class rather than a viewer-descendant selector. The table header sort menu uses the same classes, so `contextMenuClassName` and `contextMenuStyle` restyle it too. Set `enableContextMenu={false}` to retain the browser's native context menu.
 
+## Copying Cells
+
+Copying puts each cell's displayed text on the clipboard, as Excel does: a cell that holds `1234.56789012345` and displays `1,234.57` copies as `1,234.57`. Copying and pasting within the viewer keeps the exact value and number format.
+
+Pass `formatCopiedCell` to choose the text each cell copies. It applies to keyboard copy and to Copy and Cut in the context menu, for both the plain-text and HTML clipboard formats:
+
+```tsx
+<XlsxViewer
+  file={file}
+  // Copy numbers at full precision; leave dates and everything else as displayed.
+  formatCopiedCell={({ raw, formatted, isDate }) =>
+    typeof raw === "number" && !isDate ? String(raw) : formatted}
+/>
+```
+
+The formatter receives one `XlsxCopiedCell`:
+
+| Field | Value |
+| --- | --- |
+| `formatted` | The text the cell displays. |
+| `raw` | The stored value: a number, string, boolean, or `null` for an empty cell. A formula cell gives its calculated result and an error gives its text, such as `"#DIV/0!"`. |
+| `formula` | The formula, including the leading `=`, or `null`. |
+| `isDate` | Whether `raw` is a date or time serial number, such as `45296` for a cell that displays `1/5/2024`. |
+| `row`, `col` | Zero-based cell position. |
+
+Set `formatCopiedCell` on the controller when supplying your own. To offer raw values as a separate action, such as a custom menu item, pass a formatter for a single copy:
+
+```tsx
+await controller.copySelectionToClipboard({
+  formatCell: ({ raw }) => raw === null ? "" : String(raw)
+});
+```
+
 ## Pasting from Excel
 
 Excel-to-viewer paste runs entirely in the browser. No native helper, local clipboard server, host adapter, or operating-system detection is required. Enable editing, select the destination cell, copy an object in desktop Excel, and press **Cmd+V** on macOS or **Ctrl+V** on Windows in the worksheet. The cell context menu also offers Paste.
@@ -1112,6 +1145,7 @@ Common source and loading props:
 - `src?: string`
 - `fileName?: string`
 - `controller?: XlsxViewerController`
+- `formatCopiedCell?: (cell: XlsxCopiedCell) => string` — Chooses the text each cell copies. See [Copying Cells](#copying-cells).
 - `useWorker?: boolean`
 - `locale?: string` — BCP 47 locale for numeric decimal and grouping separators and built-in UI text, defaulting to `"en-US"`. Pass `"fr-FR"` for French or `navigator.language` for the browser locale. Dates retain their workbook format.
 - `messages?: Partial<XlsxViewerMessages>` — Override individual localized labels, accessibility text, and state messages. Unspecified or `undefined` entries retain their locale defaults.
@@ -1335,6 +1369,7 @@ The package exports the main types you are likely to use for custom integrations
 - `XlsxTable`, `XlsxTableColumn`, `XlsxTableHeaderMenuRenderProps`
 - `XlsxActiveCellOverlayRenderProps`
 - `XlsxWorkbookTab`, `XlsxCellAddress`, `XlsxCellRange`
+- `XlsxCopiedCell`, `XlsxCopiedCellFormatter`, `XlsxCopyOptions`
 - `XlsxParsedRange`, `XlsxRangeHighlight`, `XlsxHighlightRangeOptions`
 
 ## License

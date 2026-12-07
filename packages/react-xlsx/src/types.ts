@@ -393,6 +393,34 @@ export interface XlsxClipboardData {
   text: string;
 }
 
+/** One cell of a copied selection, as passed to a copy formatter. */
+export interface XlsxCopiedCell {
+  /** Zero-based column index. */
+  col: number;
+  /** The text the cell displays, which is what a copy uses by default. */
+  formatted: string;
+  /** The cell's formula, including the leading `=`, or null when it holds a plain value. */
+  formula: string | null;
+  /** Whether `raw` is a date or time serial number, such as `45296` for a cell that displays 1/5/2024. */
+  isDate: boolean;
+  /**
+   * The stored value behind the displayed text: `1234.56789012345` for a cell that displays `1,234.57`.
+   * A formula cell gives its calculated result, an error gives its text such as `"#DIV/0!"`, and an
+   * empty cell gives null.
+   */
+  raw: string | number | boolean | null;
+  /** Zero-based row index. */
+  row: number;
+}
+
+/** Returns the text to copy for one cell. */
+export type XlsxCopiedCellFormatter = (cell: XlsxCopiedCell) => string;
+
+export interface XlsxCopyOptions {
+  /** Formats the copied cells for this copy only, in place of the controller's `formatCopiedCell`. */
+  formatCell?: XlsxCopiedCellFormatter;
+}
+
 export interface XlsxTableColumn {
   id: number;
   index: number;
@@ -1077,6 +1105,23 @@ export interface UseXlsxViewerControllerOptions {
    */
   fileName?: string;
   /**
+   * Chooses the text each cell puts on the clipboard when the selection is copied or cut.
+   * By default a cell copies the text it displays, as Excel does. The result is used for both
+   * the plain-text and HTML clipboard formats. Copying and pasting within the viewer keeps
+   * exact values and number formats either way.
+   *
+   * @example
+   * ```tsx
+   * // Copy numbers at full precision: 1234.56789012345 instead of 1,234.57.
+   * <XlsxViewer
+   *   file={buffer}
+   *   formatCopiedCell={({ raw, formatted, isDate }) =>
+   *     typeof raw === "number" && !isDate ? String(raw) : formatted}
+   * />
+   * ```
+   */
+  formatCopiedCell?: XlsxCopiedCellFormatter;
+  /**
    * Rejects files larger than this byte limit and renders `fileTooLargeState`.
    *
    * @default 25 * 1024 * 1024
@@ -1173,7 +1218,7 @@ export interface XlsxViewerController extends XlsxViewerPivots, XlsxViewerLayout
   highlightRanges: (references: string | readonly string[], options?: XlsxHighlightRangeOptions) => boolean;
   highlightedRanges: XlsxRangeHighlight[];
   continueDeferredLoad: () => void;
-  copySelectionToClipboard: () => Promise<boolean>;
+  copySelectionToClipboard: (options?: XlsxCopyOptions) => Promise<boolean>;
   defaultZoomScale: number;
   deferredLoadFileSize: number | null;
   defineNamedRange: (name: string, range?: XlsxCellRange | null) => void;
@@ -1206,7 +1251,7 @@ export interface XlsxViewerController extends XlsxViewerPivots, XlsxViewerLayout
   getImageById: (id: string) => XlsxImage | null;
   getSheetImages: (sheetIndex?: number) => XlsxImage[];
   getSheetShapes: (sheetIndex?: number) => XlsxShape[];
-  getClipboardData: () => XlsxClipboardData | null;
+  getClipboardData: (options?: XlsxCopyOptions) => XlsxClipboardData | null;
   getCellDisplayValue: (cell?: XlsxCellAddress | null) => string;
   getCellFormula: (cell?: XlsxCellAddress | null) => string;
   getCellSnapshotAsync?: (workbookSheetIndex: number, row: number, col: number) => Promise<{
@@ -1461,11 +1506,11 @@ export interface XlsxViewerEditing {
   canRedo: boolean;
   canUndo: boolean;
   clearSelectedCells: () => void;
-  copySelectionToClipboard: () => Promise<boolean>;
+  copySelectionToClipboard: (options?: XlsxCopyOptions) => Promise<boolean>;
   defineNamedRange: (name: string, range?: XlsxCellRange | null) => void;
   fillSelection: (targetRange: XlsxCellRange) => void;
   formControls: XlsxFormControl[];
-  getClipboardData: () => XlsxClipboardData | null;
+  getClipboardData: (options?: XlsxCopyOptions) => XlsxClipboardData | null;
   getCellDisplayValue: (cell?: XlsxCellAddress | null) => string;
   getCellFormula: (cell?: XlsxCellAddress | null) => string;
   getFormControlItems: (controlIndex: number, sheetIndex?: number) => string[];

@@ -12,6 +12,7 @@ import { loadWorkbookImageAssets } from "./workbook-assets";
 import { localizeCellNumber } from "./number-locale";
 import { resolveMessages } from "./messages";
 import { applyInputNumberFormat, coerceUserEnteredValue, getUserEnteredFormula, isTextCell, normalizeFormulaReferences, parseClipboardText, quoteClipboardField } from "./cell-input";
+import { clipboardNumberFormat, copiedCellText, readClipboardRawValue, readPayloadCell, setNumberFormatAt, workerRowRawValue, type ClipboardNumberFormat, type ClipboardRawValue } from "./clipboard-cells";
 import { loadSpreadsheetFonts } from "./spreadsheet-fonts";
 import * as React from "react";
 import { XlsxFileSizeLimitExceededError } from "./errors";
@@ -37,6 +38,7 @@ import type {
   XlsxCellStyleInput,
   XlsxClipboardData,
   XlsxConditionalFormatRule,
+  XlsxCopyOptions,
   XlsxDataValidation,
   XlsxDrawingLayout,
   XlsxFormControl,
@@ -192,7 +194,12 @@ type HistoryEntry = SnapshotHistoryEntry | CellEditHistoryEntry | RangeEditHisto
 type ClipboardMatrixCell = {
   colOffset: number;
   formula: string | null;
+  /** Source number format; absent in payloads written before it was added. */
+  numberFormat?: ClipboardNumberFormat | null;
+  /** Stored value; absent in payloads written before it was added. */
+  raw?: ClipboardRawValue;
   rowOffset: number;
+  /** Formatted display text. */
   value: string;
 };
 
@@ -1187,6 +1194,9 @@ function applyCellMutationState(
 
   if (state.style && typeof state.style === "object") {
     worksheet.setCellStyleAt(cell.row, cell.col, state.style);
+  } else {
+    // The cell had no style of its own; drop any number format a paste or edit gave it.
+    setNumberFormatAt(worksheet, cell.row, cell.col, null);
   }
 }
 
@@ -1305,6 +1315,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     deferLoadingAboveBytes = DEFAULT_DEFER_LOADING_ABOVE_BYTES,
     file,
     fileName,
+    formatCopiedCell,
     locale = "en-US",
     messages: messageOverrides,
     maxFileSizeBytes = DEFAULT_MAX_FILE_SIZE_BYTES,
@@ -1316,6 +1327,9 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     useWorker = true
   } = options;
   const messages = React.useMemo(() => resolveMessages(locale, messageOverrides), [locale, messageOverrides]);
+  // Read when copying, so that an inline formatter does not rebuild the controller on every render.
+  const formatCopiedCellRef = React.useRef(formatCopiedCell);
+  formatCopiedCellRef.current = formatCopiedCell;
   const [isLoading, setIsLoading] = React.useState(Boolean(file ?? src));
   const [error, setError] = React.useState<Error | null>(null);
   const [workbook, setWorkbook] = React.useState<Workbook | null>(null);
@@ -2230,10 +2244,11 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     return worksheet.getFormulaAt(cell.row, cell.col) ?? "";
   }, [activeSheet, getActiveWorksheet, locale]);
 
-  const getClipboardData = React.useCallback((): XlsxClipboardData | null => {
+  const getClipboardData = React.useCallback((options?: XlsxCopyOptions): XlsxClipboardData | null => {
     const worksheet = getActiveWorksheet();
     const bands = clipboardBands(selectionRanges);
     if (!worksheet || !bands) return null;
+    const formatCell = options?.formatCell ?? formatCopiedCellRef.current;
 
     const rows: string[] = [];
     const htmlRows: string[] = [];
@@ -2328,10 +2343,17 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
 
         const rowSpan = Math.min(merge?.rowSpan ?? 1, rowsRemaining);
         const colSpan = Math.min(merge?.colSpan ?? 1, colsRemaining);
+        const raw = readClipboardRawValue(worksheet, row, col, formula !== null);
+        // A formula the engine cannot evaluate displays the result saved in the file.
+        const showsSavedResult = typeof raw === "string" && formula !== null &&
+          value === activeSheet?.cachedFormulaValues?.[cellAddressToA1({ row, col })];
+        const text = copiedCellText(formatCell, { col, formatted: value, formula, raw: showsSavedResult ? value : raw, row }, rawStyle);
 
         payload.cells.push({
           colOffset,
           formula,
+          numberFormat: clipboardNumberFormat(rawStyle),
+          raw,
           rowOffset,
           value
         });
@@ -2345,9 +2367,9 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
           });
         }
 
-        textCells.push(quoteClipboardField(value));
+        textCells.push(quoteClipboardField(text));
         htmlCells.push(
-          `<td${rowSpan > 1 ? ` rowspan="${rowSpan}"` : ""}${colSpan > 1 ? ` colspan="${colSpan}"` : ""} style="${escapeHtml(cellStyles.join(";"))}">${escapeHtml(value)}</td>`
+          `<td${rowSpan > 1 ? ` rowspan="${rowSpan}"` : ""}${colSpan > 1 ? ` colspan="${colSpan}"` : ""} style="${escapeHtml(cellStyles.join(";"))}">${escapeHtml(text)}</td>`
         );
       }
 
@@ -4396,9 +4418,13 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
         row: targetCell.row + cell.rowOffset
       };
       const before = hasMergeOperations ? null : captureCellMutationState(nextCell);
+      const pasted = readPayloadCell(cell);
 
       if (cell.formula) {
         worksheet.setFormula(cellAddressToA1(nextCell), cell.formula);
+        if (pasted.numberFormat !== undefined) {
+          setNumberFormatAt(worksheet, nextCell.row, nextCell.col, pasted.numberFormat);
+        }
         if (before) {
           const after = captureCellMutationState(nextCell);
           if (!after) {
@@ -4411,7 +4437,10 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
           });
         }
       } else {
-        worksheet.setCell(cellAddressToA1(nextCell), cell.value);
+        worksheet.setCell(cellAddressToA1(nextCell), pasted.value);
+        if (pasted.numberFormat !== undefined) {
+          setNumberFormatAt(worksheet, nextCell.row, nextCell.col, pasted.numberFormat);
+        }
         if (before) {
           const after = captureCellMutationState(nextCell);
           if (!after) {
@@ -4477,7 +4506,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     workbook
   ]);
 
-  const copySelectionToClipboard = React.useCallback(async () => {
+  const copySelectionToClipboard = React.useCallback(async (options?: XlsxCopyOptions) => {
     if (typeof navigator === "undefined" || !navigator.clipboard) {
       return false;
     }
@@ -4485,25 +4514,43 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     if (isWorkerBacked && activeSheet) {
       const bands = clipboardBands(selectionRanges);
       if (!bands) return false;
+      const formatCell = options?.formatCell ?? formatCopiedCellRef.current;
       const textPromise = (async () => {
         const lines: string[] = [];
+        const copiedCols = new Set<number>();
+        for (const { index } of bandIndices(bands.cols)) copiedCols.add(index);
         for (const band of bands.rows) {
           for (let startRow = band.start; startRow <= band.end; startRow += 128) {
             const count = Math.min(128, band.end - startRow + 1);
             const batch = await getRowsBatchAsync(activeSheet.workbookSheetIndex, startRow, count);
             if (!batch) throw new Error("Unable to read the selected cells.");
             const values = new Map<string, string>();
-            for (const entry of batch as Array<{ index: number; cells?: Array<{ col: number; value?: unknown; formula?: string; isMergedSecondary?: boolean }> }>) {
+            for (const entry of batch as Array<{ index: number; cells?: Array<{ col: number; value?: unknown; formula?: string; generalAlignment?: unknown; isMergedSecondary?: boolean; numericValue?: unknown; style?: unknown }> }>) {
               for (const cell of entry.cells ?? []) {
-                if (cell.isMergedSecondary) continue;
+                if (!copiedCols.has(cell.col)) continue;
+                if (cell.isMergedSecondary) {
+                  values.set(`${entry.index}:${cell.col}`, "");
+                  continue;
+                }
                 const value = String(cell.value ?? "");
                 const cached = cell.formula ? activeSheet.cachedFormulaValues[cellAddressToA1({ row: entry.index, col: cell.col })] : undefined;
-                values.set(`${entry.index}:${cell.col}`, decodeHtmlEntities(cached !== undefined && value.startsWith("#") ? cached : value));
+                const formatted = decodeHtmlEntities(cached !== undefined && value.startsWith("#") ? cached : value);
+                values.set(`${entry.index}:${cell.col}`, copiedCellText(formatCell, {
+                  col: cell.col,
+                  formatted,
+                  formula: cell.formula || null,
+                  raw: workerRowRawValue(cell, formatted),
+                  row: entry.index
+                }, cell.style ?? resolveInheritedCellStyle(activeSheet, entry.index, cell.col)));
               }
             }
             for (let row = startRow; row < startRow + count; row++) {
               const cells: string[] = [];
-              for (const { index: col } of bandIndices(bands.cols)) cells.push(values.get(`${row}:${col}`) ?? "");
+              for (const { index: col } of bandIndices(bands.cols)) {
+                // Rows carry only cells with content; the formatter still sees the empty ones, as it does in an editable workbook.
+                cells.push(quoteClipboardField(values.get(`${row}:${col}`) ??
+                  (formatCell ? copiedCellText(formatCell, { col, formatted: "", formula: null, raw: null, row }, null) : "")));
+              }
               lines.push(cells.join("\t"));
             }
           }
@@ -4520,7 +4567,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       return true;
     }
 
-    const clipboardData = getClipboardData();
+    const clipboardData = getClipboardData(options);
     if (!clipboardData) return false;
 
     if (typeof ClipboardItem === "function" && navigator.clipboard.write) {
