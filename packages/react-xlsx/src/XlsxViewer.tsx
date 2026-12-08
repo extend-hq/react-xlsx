@@ -12266,6 +12266,12 @@ function XlsxGrid({
       : kind === "column"
         ? { axis: "column", startCol: nextRange.start.col, endCol: nextRange.end.col }
         : null;
+    // A plain cell click leaves its range in the drag-preview ref, and the overlay
+    // prefers that ref over the real selection, so drop it like header selection does.
+    selectionPreviewRangeRef.current = null;
+    displayedSelectionRef.current = nextRange;
+    selectionRangesRef.current = [nextRange];
+    gridKeyboardActiveRef.current = true;
     selectRanges([nextRange], "start");
   }
 
@@ -16677,6 +16683,15 @@ function XlsxGrid({
           else controller.hideRows();
         } else if (event.shiftKey) controller.unhideColumns();
         else controller.hideColumns();
+        return;
+      }
+    }
+
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "a" && !selectedChart && !selectedImage) {
+      const cell = resolveCurrentCell();
+      if (cell) {
+        event.preventDefault();
+        selectContextExtent("sheet", { start: cell, end: cell });
         return;
       }
     }
