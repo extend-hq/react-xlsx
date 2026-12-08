@@ -3,6 +3,8 @@ import { XlsxMessagesContext, useXlsxMessages } from "./messages-context";
 import { coerceUserEnteredValue, getCellEditingValue, getUserEnteredFormula, isTextCell } from "./cell-input";
 import { localizeCellNumber, localizeRows } from "./number-locale";
 import { readWorksheetAutofitCells, readWorksheetAutoHeightCells, type AutofitAxis } from "./worksheet-autofit";
+import { readClipboardRawValue, workerRowRawValue } from "./clipboard-cells";
+import { displayedCellText, savedResultRaw } from "./displayed-cells";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { VIEWPORT_CHANGE_EVENT, visibleOverlayRect } from "./overlay-geometry";
@@ -60,6 +62,7 @@ import type {
   XlsxCellRange,
   XlsxContextMenuContext,
   XlsxConditionalFormatValueObject,
+  XlsxDisplayedCellFormatter,
   XlsxFormControl,
   XlsxFormControlKindInput,
   XlsxImage,
@@ -3907,6 +3910,32 @@ function getCellDisplayValue(worksheet: Worksheet, row: number, col: number, act
   return cellValue.toString();
 }
 
+/**
+ * The text the grid shows for a cell: the host's formatDisplayedCell choice, or Excel's formatted
+ * text. The stored value comes from the worksheet when there is one, else from a batched row cell.
+ */
+function resolveDisplayedCellText(
+  formatDisplayedCell: XlsxDisplayedCellFormatter | undefined,
+  formatted: string,
+  row: number,
+  col: number,
+  style: unknown,
+  sheet: XlsxSheetData | null | undefined,
+  worksheet: Worksheet | null | undefined,
+  batchedCell?: { formula?: unknown; generalAlignment?: unknown; numericValue?: unknown } | null
+): string {
+  if (!formatDisplayedCell) return formatted;
+  if (worksheet) {
+    const formula = worksheet.getFormulaAt(row, col) ?? null;
+    const cachedFormulaValue = formula ? sheet?.cachedFormulaValues?.[cellAddressToA1({ row, col })] : undefined;
+    const raw = savedResultRaw(readClipboardRawValue(worksheet, row, col, formula !== null), formula, formatted, cachedFormulaValue);
+    return displayedCellText(formatDisplayedCell, { col, formatted, formula, raw, row }, style, sheet);
+  }
+  const formula = typeof batchedCell?.formula === "string" && batchedCell.formula ? batchedCell.formula : null;
+  const raw = batchedCell ? workerRowRawValue(batchedCell, formatted) : null;
+  return displayedCellText(formatDisplayedCell, { col, formatted, formula, raw, row }, style, sheet);
+}
+
 function getCellNumericValue(worksheet: Worksheet, row: number, col: number) {
   const cellValue = worksheet.getCalculatedValueAt(row, col);
   if (cellValue.is_number) {
@@ -7616,6 +7645,7 @@ function XlsxGrid({
     getCellDisplayValue: getControllerCellDisplayValue,
     getCellFormula,
     getPivotTableAtCell,
+    formatDisplayedCell,
     locale,
     messages,
     getFormControlItems,
@@ -8756,13 +8786,14 @@ function XlsxGrid({
         for (const { index: row, cells } of autoHeightCells) {
           let estimatedHeight = 0;
           for (const cell of cells) {
+            const text = resolveDisplayedCellText(formatDisplayedCell, cell.value, row, cell.col, cell.style, activeSheet, null, cell);
             const cellStyle = buildCellStyle(asRecord(cell.style), palette, activeSheet?.themePalette, { showGridLines });
             const spanEnd = Math.min(displayColLimit, cell.col + (cell.mergeSpan?.colSpan ?? 1));
             let cellWidth = 0;
             for (let col = cell.col; col < spanEnd; col += 1) {
               cellWidth += actualColWidths[col] ?? (activeSheet?.defaultColWidthPx ?? DEFAULT_COL_WIDTH);
             }
-            estimatedHeight = Math.max(estimatedHeight, measureWrappedTextHeight(cell.value, cellStyle, cellWidth));
+            estimatedHeight = Math.max(estimatedHeight, measureWrappedTextHeight(text, cellStyle, cellWidth));
           }
           estimatedHeights.set(row, estimatedHeight);
         }
@@ -8837,6 +8868,7 @@ function XlsxGrid({
       autoHeightCells,
       displayRowLimit,
       displayColLimit,
+      formatDisplayedCell,
       palette,
       worksheet,
       revision
@@ -10427,6 +10459,7 @@ function XlsxGrid({
         activeSheetIndex,
         displayColLimit,
         displayRowLimit,
+        formatDisplayedCell,
         getCellStyle,
         palette,
         pivotControlInsets,
@@ -10443,6 +10476,7 @@ function XlsxGrid({
       activeSheetIndex,
       displayColLimit,
       displayRowLimit,
+      formatDisplayedCell,
       getCellStyle,
       palette,
       pivotControlInsets,
@@ -10667,7 +10701,16 @@ function XlsxGrid({
         ? ""
         : checkboxState !== null
           ? ""
-          : readDisplayValue()
+          : resolveDisplayedCellText(
+              formatDisplayedCell,
+              readDisplayValue(),
+              row,
+              col,
+              finalResolvedStyle,
+              activeSheet,
+              batchCoversRow ? null : worksheet,
+              batchedCell
+            )
     };
 
     nextData.richText = resolveRichCellRuns(
@@ -10830,6 +10873,7 @@ function XlsxGrid({
     displayEffectiveColWidths,
     effectiveTables,
     pivotControlInsets,
+    formatDisplayedCell,
     getCellStyle,
     palette,
     sparklinesByCell,
@@ -12656,6 +12700,8 @@ function XlsxGrid({
   // does not cancel an autofit that is still measuring.
   const getCellStyleRef = React.useRef(getCellStyle);
   getCellStyleRef.current = getCellStyle;
+  const formatDisplayedCellRef = React.useRef(formatDisplayedCell);
+  formatDisplayedCellRef.current = formatDisplayedCell;
   React.useLayoutEffect(() => () => {
     autofitRequestRef.current += 1;
   }, [activeSheet, canResizeHeaders, experimentalCanvas, getAutofitCellsAsync, locale, palette, revision, worksheet, zoomFactor]);
@@ -12728,6 +12774,7 @@ function XlsxGrid({
         row, col, activeSheet, readNumericValue, () => cell.value, null, batch.cells
       );
       const resolvedStyle = mergeResolvedCellStyle(baseStyle, conditionalStyle);
+      const text = resolveDisplayedCellText(formatDisplayedCellRef.current, cell.value, row, col, resolvedStyle, activeSheet, null, cell);
       const alignment = resolvedStyle?.alignment as Record<string, unknown> | undefined;
       const rotation = resolveSpreadsheetTextRotation(alignment?.rotation ?? alignment?.textRotation);
       const isTableHeader = Boolean(table && row < table.start.row + Math.max(table.headerRowCount, 1));
@@ -12748,11 +12795,11 @@ function XlsxGrid({
         isTableHeader,
         resolvedStyle: { ...baseCssStyle },
         sheetName: activeSheet.name,
-        value: cell.value,
+        value: text,
         workbookSheetIndex: activeSheet.workbookSheetIndex
       });
       const style = { ...baseCssStyle, ...overrides };
-      const richText = resolveRichCellRuns(cell.richText, cell.value, baseCssStyle, activeSheet.themePalette, zoomFactor)
+      const richText = resolveRichCellRuns(cell.richText, text, baseCssStyle, activeSheet.themePalette, zoomFactor)
         ?.map(run => ({ ...run, style: { ...run.style, ...overrides } }));
       const padding = resolveCanvasPadding(style.padding);
       const leadingInset = matchingVisualRules.some(rule => rule.kind === "iconSet") ? 18 : 0;
@@ -12771,7 +12818,7 @@ function XlsxGrid({
         && domAutofitTextProperties.some(property => overrides[property] !== undefined);
       const wrapsByStyle = style.whiteSpace === "pre-wrap"
         || Boolean(useDomMeasurement && (style.whiteSpace === "normal" || style.whiteSpace === "pre-line" || style.whiteSpace === "break-spaces"));
-      const wraps = wrapsByStyle || /[\r\n]/.test(cell.value);
+      const wraps = wrapsByStyle || /[\r\n]/.test(text);
       let wrapWidth: number | undefined;
       if (isRow && !rotation && wraps) {
         let cellWidth = 0;
@@ -12783,8 +12830,8 @@ function XlsxGrid({
       }
 
       const bounds = useDomMeasurement
-        ? measureDomAutofitCell(cell.value, richText, style, rotation, locale, wrapWidth)
-        : measureAutofitCell(cell.value, richText, style, rotation, zoomFactor, wrapWidth);
+        ? measureDomAutofitCell(text, richText, style, rotation, locale, wrapWidth)
+        : measureAutofitCell(text, richText, style, rotation, zoomFactor, wrapWidth);
       let cellSize = (isRow ? bounds.height + vertical : bounds.width + horizontal) / zoomFactor;
       if (!isRow && !rotation && wrapsByStyle) {
         // A wrap-text cell never widens its column to put the whole text on
@@ -18592,6 +18639,7 @@ export function useXlsxViewerThumbnails(
   options: UseXlsxViewerThumbnailsOptions = {}
 ): XlsxViewerThumbnails {
   const {
+    formatDisplayedCell,
     getRowsBatchAsync,
     getSheetFormControls,
     getSheetImages,
@@ -19102,9 +19150,16 @@ export function useXlsxViewerThumbnails(
               ? ""
               : checkboxState !== null
                 ? ""
-                : worksheet
-                  ? getCellDisplayValue(worksheet, row, col, sheet, locale)
-                  : batchedCell?.value ?? ""
+                : resolveDisplayedCellText(
+                    formatDisplayedCell,
+                    worksheet ? getCellDisplayValue(worksheet, row, col, sheet, locale) : batchedCell?.value ?? "",
+                    row,
+                    col,
+                    finalResolvedStyle,
+                    sheet,
+                    worksheet,
+                    batchedCell
+                  )
           };
 
           nextData.richText = resolveRichCellRuns(
@@ -19407,6 +19462,7 @@ export function useXlsxViewerThumbnails(
       };
     });
   }, [
+    formatDisplayedCell,
     getSheetFormControls,
     getSheetImages,
     getSheetShapes,

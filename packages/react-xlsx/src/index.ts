@@ -49,6 +49,8 @@ export type {
   XlsxMergeMode,
   XlsxCopiedCell,
   XlsxCopiedCellFormatter,
+  XlsxDisplayedCell,
+  XlsxDisplayedCellFormatter,
   XlsxCopyOptions,
   XlsxContextMenuAction,
   XlsxContextMenuActionId,

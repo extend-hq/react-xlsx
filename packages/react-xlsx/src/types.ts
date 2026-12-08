@@ -416,6 +416,19 @@ export interface XlsxCopiedCell {
 /** Returns the text to copy for one cell. */
 export type XlsxCopiedCellFormatter = (cell: XlsxCopiedCell) => string;
 
+/** One cell as the grid is about to display it, as passed to `formatDisplayedCell`. */
+export interface XlsxDisplayedCell extends XlsxCopiedCell {
+  /** The cell's number format code, such as `"$#,##0.00"` or `"m/d/yyyy"`, or null for General. */
+  numberFormat: string | null;
+  /** Name of the worksheet the cell is on. */
+  sheetName: string;
+  /** Index of the worksheet in the workbook, counting hidden sheets. */
+  workbookSheetIndex: number;
+}
+
+/** Returns the text to show for one cell, or null or undefined to keep the text Excel would show. */
+export type XlsxDisplayedCellFormatter = (cell: XlsxDisplayedCell) => string | null | undefined;
+
 export interface XlsxCopyOptions {
   /** Formats the copied cells for this copy only, in place of the controller's `formatCopiedCell`. */
   formatCell?: XlsxCopiedCellFormatter;
@@ -1122,6 +1135,30 @@ export interface UseXlsxViewerControllerOptions {
    */
   formatCopiedCell?: XlsxCopiedCellFormatter;
   /**
+   * Chooses the text the grid shows for a cell, in place of the text its Excel number format
+   * produces. Return null or undefined to keep Excel's text. Empty cells are not passed in.
+   *
+   * This changes display only: the stored value, formulas, conditional formatting rules, the
+   * formula bar, the cell editor and exported XLSX files are unaffected. Use `setCellStyle` with a
+   * `numberFormat` for formatting that should be saved in the file. The custom text is what the
+   * grid measures for overflow, shrink-to-fit and autofit, what `getCellDisplayValue` returns, and
+   * the `formatted` text a copy uses by default.
+   *
+   * The formatter runs while the grid draws, so keep it fast and free of side effects. Pass a
+   * stable function, for example from `React.useCallback`: a new function redraws every cell.
+   *
+   * @example
+   * ```tsx
+   * const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact" });
+   * const formatDisplayedCell = React.useCallback<XlsxDisplayedCellFormatter>(
+   *   ({ col, raw, isDate }) => (col === 3 && typeof raw === "number" && !isDate ? usd.format(raw) : undefined),
+   *   []
+   * );
+   * <XlsxViewer file={buffer} formatDisplayedCell={formatDisplayedCell} />
+   * ```
+   */
+  formatDisplayedCell?: XlsxDisplayedCellFormatter;
+  /**
    * Rejects files larger than this byte limit and renders `fileTooLargeState`.
    *
    * @default 25 * 1024 * 1024
@@ -1223,6 +1260,8 @@ export interface XlsxViewerController extends XlsxViewerPivots, XlsxViewerLayout
   deferredLoadFileSize: number | null;
   defineNamedRange: (name: string, range?: XlsxCellRange | null) => void;
   displayFileName: string;
+  /** The `formatDisplayedCell` option this controller was created with, if any. */
+  formatDisplayedCell?: XlsxDisplayedCellFormatter;
   locale: string;
   /** Resolved UI text after applying locale defaults and message overrides. */
   messages: XlsxViewerMessages;
@@ -1252,6 +1291,7 @@ export interface XlsxViewerController extends XlsxViewerPivots, XlsxViewerLayout
   getSheetImages: (sheetIndex?: number) => XlsxImage[];
   getSheetShapes: (sheetIndex?: number) => XlsxShape[];
   getClipboardData: (options?: XlsxCopyOptions) => XlsxClipboardData | null;
+  /** The text the grid shows for a cell, including any `formatDisplayedCell` override. */
   getCellDisplayValue: (cell?: XlsxCellAddress | null) => string;
   getCellFormula: (cell?: XlsxCellAddress | null) => string;
   getCellSnapshotAsync?: (workbookSheetIndex: number, row: number, col: number) => Promise<{

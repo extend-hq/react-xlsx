@@ -108,6 +108,8 @@ export type {
   XlsxContextMenuActionId,
   XlsxCopiedCell,
   XlsxCopiedCellFormatter,
+  XlsxDisplayedCell,
+  XlsxDisplayedCellFormatter,
   XlsxCopyOptions,
   XlsxContextMenuAction,
   XlsxContextMenuContext,

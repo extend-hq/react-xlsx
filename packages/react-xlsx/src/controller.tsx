@@ -13,6 +13,7 @@ import { localizeCellNumber } from "./number-locale";
 import { resolveMessages } from "./messages";
 import { applyInputNumberFormat, coerceUserEnteredValue, getUserEnteredFormula, isTextCell, normalizeFormulaReferences, parseClipboardText, quoteClipboardField } from "./cell-input";
 import { clipboardNumberFormat, copiedCellText, readClipboardRawValue, readPayloadCell, setNumberFormatAt, workerRowRawValue, type ClipboardNumberFormat, type ClipboardRawValue } from "./clipboard-cells";
+import { displayedCellText, savedResultRaw } from "./displayed-cells";
 import { loadSpreadsheetFonts } from "./spreadsheet-fonts";
 import * as React from "react";
 import { XlsxFileSizeLimitExceededError } from "./errors";
@@ -25,7 +26,7 @@ import { safeCalculate, tryRecalculate } from "./safe-calculate";
 import { parseXlsxRange, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from "./range-reference";
 import { expandHighlightedRange } from "./range-highlight";
 import { getSheetsWasmModule } from "./wasm";
-import { XlsxWorkerClient } from "./worker-client";
+import { XlsxWorkerClient, type WorkerCellSnapshot } from "./worker-client";
 import type {
   UseXlsxViewerControllerOptions,
   XlsxChart,
@@ -1316,6 +1317,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     file,
     fileName,
     formatCopiedCell,
+    formatDisplayedCell,
     locale = "en-US",
     messages: messageOverrides,
     maxFileSizeBytes = DEFAULT_MAX_FILE_SIZE_BYTES,
@@ -1385,7 +1387,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
   const chartDisplayFallbackCleanupRef = React.useRef<(() => void) | null>(null);
   const sheetOriginsRef = React.useRef<Array<WorkbookImageSheetOrigin | null>>([]);
   const workerClientRef = React.useRef<XlsxWorkerClient | null>(null);
-  const workerCellSnapshotCacheRef = React.useRef(new Map<string, { displayValue: string; formula: string }>());
+  const workerCellSnapshotCacheRef = React.useRef(new Map<string, WorkerCellSnapshot>());
   const displayFileName = React.useMemo(() => resolveDisplayFileName(src, fileName), [fileName, src]);
   const shouldDeferLoading = deferLoadingAboveBytes > 0;
   const readOnly = requestedReadOnly || forcedReadOnly;
@@ -2194,7 +2196,9 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     );
   }, [activeSheet?.showGridLines, activeSheet?.workbookSheetIndex]);
 
-  const getCellDisplayValue = React.useCallback((cell?: XlsxCellAddress | null) => {
+  // The text Excel's number format gives a cell, before formatDisplayedCell. The formula bar and
+  // cell edits compare against this, since a custom display text is not a value the user typed.
+  const getStoredCellDisplayValue = React.useCallback((cell?: XlsxCellAddress | null) => {
     if (cell && activeSheet) {
       const workerSnapshot = workerCellSnapshotCacheRef.current.get(`${locale}:${activeSheet.workbookSheetIndex}:${cell.row}:${cell.col}`);
       if (workerSnapshot) {
@@ -2227,6 +2231,38 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
 
     return calculated.toString();
   }, [activeSheet, getActiveWorksheet, locale]);
+
+  const getCellDisplayValue = React.useCallback((cell?: XlsxCellAddress | null) => {
+    const formatted = getStoredCellDisplayValue(cell);
+    if (!formatDisplayedCell || !cell || !activeSheet) return formatted;
+    const cachedFormulaValue = activeSheet.cachedFormulaValues?.[cellAddressToA1(cell)];
+    const workerSnapshot = workerCellSnapshotCacheRef.current.get(`${locale}:${activeSheet.workbookSheetIndex}:${cell.row}:${cell.col}`);
+    if (workerSnapshot) {
+      if (workerSnapshot.raw === undefined) return formatted;
+      const formula = workerSnapshot.formula || null;
+      const style = workerSnapshot.numberFormat
+        ? { numberFormat: workerSnapshot.numberFormat }
+        : resolveInheritedCellStyle(activeSheet, cell.row, cell.col);
+      return displayedCellText(formatDisplayedCell, {
+        col: cell.col,
+        formatted,
+        formula,
+        raw: savedResultRaw(workerSnapshot.raw, formula, formatted, cachedFormulaValue),
+        row: cell.row
+      }, style, activeSheet);
+    }
+
+    const worksheet = getActiveWorksheet();
+    if (!worksheet) return formatted;
+    const formula = worksheet.getFormulaAt(cell.row, cell.col) ?? null;
+    return displayedCellText(formatDisplayedCell, {
+      col: cell.col,
+      formatted,
+      formula,
+      raw: savedResultRaw(readClipboardRawValue(worksheet, cell.row, cell.col, formula !== null), formula, formatted, cachedFormulaValue),
+      row: cell.row
+    }, worksheet.getCellStyleAt(cell.row, cell.col) ?? resolveInheritedCellStyle(activeSheet, cell.row, cell.col), activeSheet);
+  }, [activeSheet, formatDisplayedCell, getActiveWorksheet, getStoredCellDisplayValue, locale]);
 
   const getCellFormula = React.useCallback((cell?: XlsxCellAddress | null) => {
     if (cell && activeSheet) {
@@ -2270,7 +2306,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
         }
 
         const formula = worksheet.getFormulaAt(row, col) ?? null;
-        const value = getCellDisplayValue({ row, col });
+        const value = getStoredCellDisplayValue({ row, col });
         const merge = worksheet.getMergeSpan(row, col) as
           | { colSpan?: number; rowSpan?: number }
           | null
@@ -2347,7 +2383,9 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
         // A formula the engine cannot evaluate displays the result saved in the file.
         const showsSavedResult = typeof raw === "string" && formula !== null &&
           value === activeSheet?.cachedFormulaValues?.[cellAddressToA1({ row, col })];
-        const text = copiedCellText(formatCell, { col, formatted: value, formula, raw: showsSavedResult ? value : raw, row }, rawStyle);
+        const copiedCell = { col, formatted: value, formula, raw: showsSavedResult ? value : raw, row };
+        const shown = displayedCellText(formatDisplayedCell, copiedCell, rawStyle, activeSheet);
+        const text = copiedCellText(formatCell, { ...copiedCell, formatted: shown }, rawStyle);
 
         payload.cells.push({
           colOffset,
@@ -2382,7 +2420,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       structured: JSON.stringify(payload),
       text: rows.join("\n")
     };
-  }, [activeSheet, getActiveWorksheet, getCellDisplayValue, selectionRanges]);
+  }, [activeSheet, formatDisplayedCell, getActiveWorksheet, getStoredCellDisplayValue, selectionRanges]);
 
   React.useEffect(() => {
     if (!isWorkerBacked || !deferredMetadataSheet || !deferredMetadataCell) {
@@ -2424,8 +2462,8 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
   const activeCellAddress = React.useMemo(() => (activeCell ? cellAddressToA1(activeCell) : null), [activeCell]);
   const selectedRangeAddress = React.useMemo(() => selectionRanges.map(rangeToA1).join(",") || null, [selectionRanges]);
   const selectedValue = React.useMemo(
-    () => getCellDisplayValue(deferredMetadataCell),
-    [deferredMetadataCell, getCellDisplayValue, revision, workerCellSnapshotRevision]
+    () => getStoredCellDisplayValue(deferredMetadataCell),
+    [deferredMetadataCell, getStoredCellDisplayValue, revision, workerCellSnapshotRevision]
   );
   const selectedCellFormula = React.useMemo(
     () => getCellFormula(deferredMetadataCell),
@@ -3908,7 +3946,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       return;
     }
 
-    if (locale !== "en-US" && value === getCellDisplayValue(cell)) return;
+    if (locale !== "en-US" && value === getStoredCellDisplayValue(cell)) return;
     const nextValue = isTextCell(worksheet, cell) ? (value.startsWith("'") ? value.slice(1) : value) : coerceUserEnteredValue(value, locale);
     worksheet.setCell(cellAddressToA1(cell), nextValue);
     if (typeof nextValue === "number") applyInputNumberFormat(worksheet, cell, value);
@@ -3919,7 +3957,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     maybeRecalculateWorkbook(workbook);
     refreshWorkbookState(workbook);
     recordCellEditHistory(cell, before, after);
-  }, [getPivotTableAtCell, captureCellMutationState, getActiveWorksheet, getCellDisplayValue, locale, maybeRecalculateWorkbook, readOnly, recordCellEditHistory, refreshWorkbookState, workbook]);
+  }, [getPivotTableAtCell, captureCellMutationState, getActiveWorksheet, getStoredCellDisplayValue, locale, maybeRecalculateWorkbook, readOnly, recordCellEditHistory, refreshWorkbookState, workbook]);
 
   const setCellFormula = React.useCallback((cell: XlsxCellAddress, formula: string) => {
     const worksheet = getActiveWorksheet();
@@ -4535,13 +4573,16 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
                 const value = String(cell.value ?? "");
                 const cached = cell.formula ? activeSheet.cachedFormulaValues[cellAddressToA1({ row: entry.index, col: cell.col })] : undefined;
                 const formatted = decodeHtmlEntities(cached !== undefined && value.startsWith("#") ? cached : value);
-                values.set(`${entry.index}:${cell.col}`, copiedCellText(formatCell, {
+                const style = cell.style ?? resolveInheritedCellStyle(activeSheet, entry.index, cell.col);
+                const copiedCell = {
                   col: cell.col,
                   formatted,
                   formula: cell.formula || null,
                   raw: workerRowRawValue(cell, formatted),
                   row: entry.index
-                }, cell.style ?? resolveInheritedCellStyle(activeSheet, entry.index, cell.col)));
+                };
+                const shown = displayedCellText(formatDisplayedCell, copiedCell, style, activeSheet);
+                values.set(`${entry.index}:${cell.col}`, copiedCellText(formatCell, { ...copiedCell, formatted: shown }, style));
               }
             }
             for (let row = startRow; row < startRow + count; row++) {
@@ -4594,7 +4635,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
 
     await navigator.clipboard.writeText(clipboardData.text);
     return true;
-  }, [activeSheet, getClipboardData, getRowsBatchAsync, isWorkerBacked, selectionRanges]);
+  }, [activeSheet, formatDisplayedCell, getClipboardData, getRowsBatchAsync, isWorkerBacked, selectionRanges]);
 
   const pasteFromClipboard = React.useCallback<XlsxViewerController["pasteFromClipboard"]>(async (clipboardData) => {
     if (readOnly) return false;
@@ -4707,6 +4748,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       deferredLoadFileSize,
       defineNamedRange,
       displayFileName,
+      formatDisplayedCell,
       locale,
       messages,
       download,
@@ -4864,6 +4906,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       deferredLoadFileSize,
       defineNamedRange,
       displayFileName,
+      formatDisplayedCell,
       locale,
       messages,
       download,
