@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.26.1
+
+- Fix a crash in Edge on macOS that closed the tab when a workbook was opened with the worker enabled. Fallback fonts now load from bytes instead of `data:` URLs.
+
 ## 0.26.0
 
 - Add `formatDisplayedCell` to choose the text the grid shows for a cell, such as compact currency, without changing the workbook. The formatter receives the same fields as `formatCopiedCell` plus the number format code and sheet, and returns `null` or `undefined` to keep Excel's text. The custom text is used for overflow, shrink-to-fit, autofit, thumbnails, `getCellDisplayValue()`, and the default copied text. The formula bar, cell editor, conditional formatting, and XLSX export keep the stored value.
