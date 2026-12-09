@@ -653,7 +653,7 @@ export function createWorkbookRuntime() {
       }
       const nextWorkbook = activeWorkbook;
       const unmeasuredFont = effectiveSkipXmlParsing ? null : getUnmeasuredWorkbookFont(archive);
-      if (unmeasuredFont) await loadSpreadsheetFonts([unmeasuredFont], typeof document === "undefined" ? globalThis as unknown as Document : document);
+      if (unmeasuredFont) await loadSpreadsheetFonts([unmeasuredFont]);
       workbookFontFamilies = fontFamilies;
       const imageAssets = await loadWorkbookImageAssets(bytes, nextWorkbook, effectiveSkipXmlParsing, archive);
       if (disposed) {
@@ -705,7 +705,7 @@ export function createWorkbookRuntime() {
           source.experimental ? import("@extend-ai/duke-office-charts/full") : import("@extend-ai/duke-office-charts"),
           import("./chart-worker-render")
         ]);
-        await loadSpreadsheetFonts(workbookFontFamilies, typeof document === "undefined" ? globalThis as unknown as Document : document);
+        await loadSpreadsheetFonts(workbookFontFamilies);
         const renderer = await loadOfficeCharts(source.experimental && typeof DecompressionStream !== "function" ? new URL("./office_charts_full_bg.wasm", import.meta.url) : undefined);
         try { return renderChartInWorker(renderer, chart, source, width, height); }
         finally { takeWorkbookXmlRecords(); }
