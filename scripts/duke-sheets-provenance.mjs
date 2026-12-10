@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
-export const upstream = { repository: 'https://github.com/guseggert/duke-sheets.git', commit: 'fec1cd04dbefa5eb65a41d29399ca4a7edc220f2', version: '0.1.24' };
+export const upstream = { repository: 'https://github.com/guseggert/duke-sheets.git', commit: '76f1722e7e101528b31ec224c742a42b0ff57064', version: '0.1.24' };
 export const patchNames = () => readdirSync(new URL('../patches/duke-sheets/', import.meta.url)).filter(name => name.endsWith('.patch')).sort();
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 export function dukeSheetsSourceDigest() {

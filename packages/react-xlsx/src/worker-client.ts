@@ -27,6 +27,17 @@ export type XlsxWorkerLoadResult = {
 };
 
 import type { XlsxChart, XlsxChartsheet, XlsxFormControl, XlsxSheetData, XlsxTable, XlsxWorkbookTab } from "./types";
+import type { ClipboardNumberFormat, ClipboardRawValue } from "./clipboard-cells";
+
+/** One cell as the worker reports it for the formula bar and `getCellDisplayValue`. */
+export type WorkerCellSnapshot = {
+  displayValue: string;
+  formula: string;
+  /** The cell's number format, or null for General. */
+  numberFormat?: ClipboardNumberFormat | null;
+  /** The stored value behind displayValue, as `formatDisplayedCell` receives it. */
+  raw?: ClipboardRawValue;
+};
 import { getConfiguredWorkerWasmSource, type WorkerWasmSource } from "./wasm";
 
 export type WorkerMessage =
@@ -92,10 +103,7 @@ type WorkerSuccessMessage =
   | {
       id: number;
       success: true;
-      result: {
-        displayValue: string;
-        formula: string;
-      };
+      result: WorkerCellSnapshot;
     }
   | {
       id: number;
@@ -210,10 +218,7 @@ export class XlsxWorkerClient {
   }
 
   getCellSnapshot(workbookSheetIndex: number, row: number, col: number, locale?: string) {
-    return this.requestWithFallback<{
-      displayValue: string;
-      formula: string;
-    }>({
+    return this.requestWithFallback<WorkerCellSnapshot>({
       id: 0,
       payload: { col, row, workbookSheetIndex, locale },
       type: "getCellSnapshot"

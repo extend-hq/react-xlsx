@@ -11,6 +11,7 @@ import { buildThemePaletteFromHex } from "./colors";
 import { getColumnFontMeasurements, getUnmeasuredWorkbookFont, restoreColumnFontMeasurements, collectWorkbookFormControls, mergeWorkbookImageAssets, revokeWorkbookImageAssets, type WorkbookImageAssets, resolveSheetColumnWidthPixels, resolveWorksheetDefaultColumnWidthPixels, resolveWorksheetDefaultRowHeightPixels, resolveWorksheetMergeMetadata } from "./images";
 import type { WorkbookStructureAssets } from "./images";
 import { safeCalculate } from "./safe-calculate";
+import { clipboardNumberFormat, readClipboardRawValue } from "./clipboard-cells";
 import { pivotWorkbook, readPivotTables } from "./pivots";
 import { getSheetsWasmModule } from "./wasm";
 import { readWorksheetAutofitCells } from "./worksheet-autofit";
@@ -738,9 +739,13 @@ export function createWorkbookRuntime() {
 
         const targetSheet = sheets.find((sheet) => sheet.workbookSheetIndex === message.payload.workbookSheetIndex) ?? null;
         const worksheet = workbook.getSheet(message.payload.workbookSheetIndex);
+        const { row, col } = message.payload;
+        const formula = worksheet.getFormulaAt(row, col) ?? "";
         return {
-          displayValue: localizeCellNumber(worksheet, message.payload.row, message.payload.col, getCellDisplayValue(worksheet, message.payload.row, message.payload.col, targetSheet), message.payload.locale),
-          formula: worksheet.getFormulaAt(message.payload.row, message.payload.col) ?? ""
+          displayValue: localizeCellNumber(worksheet, row, col, getCellDisplayValue(worksheet, row, col, targetSheet), message.payload.locale),
+          formula,
+          numberFormat: clipboardNumberFormat(worksheet.getCellStyleAt(row, col)),
+          raw: readClipboardRawValue(worksheet, row, col, formula !== "")
         };
       }
       case "getAutofitCells": {

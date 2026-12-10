@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.26.1
+
+- Fix a crash in Edge on macOS that closed the tab when a workbook was opened with the worker enabled. Fallback fonts now load from bytes instead of `data:` URLs.
+
+## 0.26.0
+
+- Add `formatDisplayedCell` to choose the text the grid shows for a cell, such as compact currency, without changing the workbook. The formatter receives the same fields as `formatCopiedCell` plus the number format code and sheet, and returns `null` or `undefined` to keep Excel's text. The custom text is used for overflow, shrink-to-fit, autofit, thumbnails, `getCellDisplayValue()`, and the default copied text. The formula bar, cell editor, conditional formatting, and XLSX export keep the stored value.
+- Fix Select row, Select column, and Select all in the cell context menu, which changed the selection but left the highlight on the clicked cell.
+- Press Cmd+A or Ctrl+A in the grid to select the whole sheet.
+
+## 0.25.0
+
+- Add `formatCopiedCell` to choose the text each copied cell puts on the clipboard, for example to copy numbers at full precision instead of as displayed. The formatter receives the displayed text, stored value, formula, position, and whether the value is a date. `copySelectionToClipboard()` and `getClipboardData()` accept a `formatCell` option for a single copy.
+- Paste cells copied within the viewer with their exact values and number formats. A number displayed as `1,234.57` previously pasted as that text.
+- Undo removes a number format that a paste or edit added to a cell without one.
+- Read-only viewers quote copied cells that contain tabs, line breaks, or quotes, so each pastes into a single cell.
+
+## 0.24.4
+
+- Preserve solid conditional-format fill colors when exporting XLSX workbooks.
+- Fix a calculation failure at 5,000 or more formulas in single-threaded WebAssembly.
+
 ## 0.24.3
 
 - Right-click a hidden row or column marker and choose **Unhide** to reveal its range without moving the current selection.
