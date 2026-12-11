@@ -17,7 +17,12 @@ export function pivotCommand(
   if (op.action === "create" ? !!existing : !existing)
     throw new Error(existing ? "Pivot already exists." : "Unknown pivot.");
   if (existing && existing.target.sheet !== op.sheet) throw new Error("Wrong pivot worksheet.");
-  if (existing?.unsupportedFeatures.length) throw new Error("Unsupported pivot features.");
+  if (existing?.unsupportedFeatures.length)
+    throw new Error(
+      "The engine cannot modify this pivot. Unsupported features include " +
+        existing.unsupportedFeatures.join(", ") +
+        "."
+    );
   const sheet = book.getSheetByName(op.sheet);
   try {
     const links = parts.links(path);

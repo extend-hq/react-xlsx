@@ -7,7 +7,13 @@ import { tryRecalculate } from "../../safe-calculate.ts";
 import { takeWorkbookXmlRecords } from "../../workbook-xml.ts";
 import { normalizeZipEntryNames } from "../../zip-entry-names.ts";
 import { cellAddressToA1 } from "../../range-reference.ts";
-import { address, rect, parseCommand, type XlsxAgentOperation } from "../commands.ts";
+import {
+  address,
+  rect,
+  parseCommand,
+  type XlsxAgentOperation,
+  type XlsxWorkbookCommand,
+} from "../commands.ts";
 import { Grid, Parts, child, children, each, wbPath, type Archive } from "./xml.ts";
 import { sheets, structure } from "./structure.ts";
 import { format, validation } from "./format.ts";
@@ -26,25 +32,45 @@ function calculate(book: Workbook) {
   const result = tryRecalculate(book);
   if (!result.calculated) throw result.error;
 }
-function refresh(bytes: Uint8Array, Runtime: typeof Workbook, touched: CellChange[]) {
+function refresh(
+  bytes: Uint8Array,
+  Runtime: typeof Workbook,
+  touched: CellChange[],
+  previous: Workbook,
+  op: XlsxWorkbookCommand
+) {
   const book = Runtime.fromBytes(bytes);
   try {
-    if (
-      !book.sheetNames.some((_, index) => {
-        const ws = book.getSheet(index);
+    const names = book.sheetNames;
+    let formulas = false;
+    const compare = touched.length === 0;
+    for (const [sheetIndex, name] of names.entries()) {
+      const sheet = book.getSheet(sheetIndex);
+      try {
+        if (!sheet.formulaCount) continue;
+        formulas = true;
+        if (!compare) break;
+        const prior =
+          op.kind === "xlsx_sheet" && op.action === "rename" && op.newName === name ? op.sheet : name;
+        const old = previous.getSheetByName(prior);
         try {
-          return ws.formulaCount > 0;
+          for (const { row, col } of sheet.formulaCells) {
+            if (sheet.getFormulaAt(row, col) !== old.getFormulaAt(row, col))
+              touched.push({ sheetIndex, row, col, kind: "formula" });
+          }
         } finally {
-          ws.free();
+          old.free();
         }
-      })
-    )
-      return bytes;
-    const targets = touched.length ? affectedFormulas(book, touched) : undefined;
+      } finally {
+        sheet.free();
+      }
+    }
+    if (!formulas || !touched.length) return bytes;
+    const targets = affectedFormulas(book, touched);
     for (const change of touched) {
-      const cells = targets!.get(change.sheetIndex) ?? new Set<string>();
+      const cells = targets.get(change.sheetIndex) ?? new Set<string>();
       cells.add(cellAddressToA1(change));
-      targets!.set(change.sheetIndex, cells);
+      targets.set(change.sheetIndex, cells);
     }
     calculate(book);
     const files = unzipSync(bytes),
@@ -52,8 +78,8 @@ function refresh(bytes: Uint8Array, Runtime: typeof Workbook, touched: CellChang
     let dirty = false;
     for (const { name, path } of sheetPaths(files)) {
       if (!book.sheetNames.includes(name)) continue;
-      const selected = targets?.get(book.sheetNames.indexOf(name));
-      if (targets && !selected) continue;
+      const selected = targets.get(names.indexOf(name));
+      if (!selected) continue;
       const ws = book.getSheetByName(name);
       try {
         if (!ws.formulaCount) continue;
@@ -62,7 +88,7 @@ function refresh(bytes: Uint8Array, Runtime: typeof Workbook, touched: CellChang
         const grid = new Grid(root);
         for (const { row, col } of ws.formulaCells) {
           const key = cellAddressToA1({ row, col });
-          if (selected && !selected.has(key)) continue;
+          if (!selected.has(key)) continue;
           const cell = grid.cells.get(key);
           if (cell && child(cell, "f") && writeContent(ws, cell, { row, col }, true)) dirty = true;
         }
@@ -205,7 +231,7 @@ export function applyWorkbookCommands(
           (op.kind === "xlsx_structure" && /^(insert|delete)/.test(op.action)) ||
           (op.kind === "xlsx_sheet" && op.action !== "create")
         )
-          bytes = refresh(bytes, Runtime, touched);
+          bytes = refresh(bytes, Runtime, touched, book, op);
       } finally {
         book.free();
       }

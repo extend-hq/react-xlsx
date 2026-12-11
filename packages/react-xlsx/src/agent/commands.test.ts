@@ -364,3 +364,21 @@ test("renaming the active worksheet retargets formulas and preserves session his
   a.session.redo!();
   assert.equal(store.getState().activeSheet, "New Data");
 });
+
+test("shifting rows on a different sheet preserves cached values of unrelated volatile formulas", () => {
+  const book = new Workbook();
+  const ws = book.getSheet(0);
+  ws.setFormula("A1", "=TODAY()");
+  book.addSheet("Other");
+  book.calculate();
+  const parts = unzipSync(book.saveXlsxBytes());
+  ws.free();
+  book.free();
+  const path = "xl/worksheets/sheet1.xml";
+  parts[path] = strToU8(strFromU8(parts[path]).replace(/<v>[^<]*<\/v>/, "<v>30000</v>"));
+  assert.match(strFromU8(parts[path]), /<v>30000<\/v>/);
+  const output = applyWorkbookCommands(Workbook, zipSync(parts), [
+    { kind: "xlsx_structure", sheet: "Other", action: "insertRows", range: "A1" },
+  ]);
+  assert.deepEqual(unzipSync(output)[path], parts[path]);
+});

@@ -58,14 +58,17 @@ export function inspectWorkbook(book: Workbook, sheet: string, range?: string) {
         })),
         anchor,
       })),
-      pivots: readPivotTables(book).map(({ name, source, target, outputRange, layout, values }) => ({
-        name,
-        source,
-        target,
-        outputRange,
-        layout,
-        values,
-      })),
+      pivots: readPivotTables(book).map(
+        ({ name, source, target, outputRange, layout, values, unsupportedFeatures }) => ({
+          name,
+          source,
+          target,
+          outputRange,
+          layout,
+          values,
+          unsupportedFeatures,
+        })
+      ),
       validations: ws.dataValidations,
       conditionalFormats: ws.conditionalFormats,
       details,
