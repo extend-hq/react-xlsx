@@ -30,9 +30,9 @@ Use [`renderCellEditorOverlay`](./packages/react-xlsx/README.md#custom-cell-edit
 
 ## Workbook assistant
 
-Open **Open agent** in the playground to connect a model to the current workbook. The Clippy panel and worksheet menu share the same conversation. Write formula and Generate heatmap let you review changes before applying them. Explain selection runs with read-only tools.
+Open **Open agent** in the playground to connect a model to the current workbook. The Clippy panel and worksheet menu share the same conversation. Write formula and Generate heatmap let you preview changes in the sheet, keep individual edits and undo the batch. Explain selection runs with read-only tools.
 
-The `@extend-ai/react-xlsx/agent` entry exposes typed workbook sessions, tool definitions, dispatch, and edit proposals for custom harnesses. Both React and vanilla viewers accept host-defined context menu commands. [Agent API and integration](packages/react-xlsx/README.md#workbook-agent)
+The `@extend-ai/react-xlsx/agent` entry exposes typed editor and headless workbook sessions, tool definitions, dispatch, and selectable edit proposals for custom harnesses. Both React and vanilla viewers accept host-defined context menu commands. [Agent API and integration](packages/react-xlsx/README.md#workbook-agent)
 
 ## Pivot tables
 

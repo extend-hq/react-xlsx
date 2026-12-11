@@ -11,7 +11,7 @@ import { changeWorkbookChartType } from "./chart-type-edit";
 import { loadWorkbookImageAssets } from "./workbook-assets";
 import { localizeCellNumber } from "./number-locale";
 import { resolveMessages } from "./messages";
-import { applyInputNumberFormat, coerceUserEnteredValue, getUserEnteredFormula, isTextCell, normalizeFormulaReferences, parseClipboardText, quoteClipboardField } from "./cell-input";
+import { validateCellEdit, writeCellEdit, writeValue, writeFormula, applyInputNumberFormat, coerceUserEnteredValue, getUserEnteredFormula, isTextCell, normalizeFormulaReferences, parseClipboardText, quoteClipboardField } from "./cell-input";
 import { clipboardNumberFormat, copiedCellText, readClipboardRawValue, readPayloadCell, setNumberFormatAt, workerRowRawValue, type ClipboardNumberFormat, type ClipboardRawValue } from "./clipboard-cells";
 import { displayedCellText, savedResultRaw } from "./displayed-cells";
 import { loadSpreadsheetFonts } from "./spreadsheet-fonts";
@@ -134,6 +134,7 @@ type RangeCellMutation = {
 };
 
 type RangeEditHistoryEntry = {
+  turnId?: string;
   kind: "range-edit";
   activeCellAfter: XlsxCellAddress | null;
   activeCellBefore: XlsxCellAddress | null;
@@ -1165,21 +1166,6 @@ function cloneCellStyle(style: unknown): unknown {
   }
 }
 
-function writeValue(worksheet: ReturnType<Workbook["getSheet"]>, cell: XlsxCellAddress, value: string, locale: string) {
-  const nextValue = isTextCell(worksheet, cell) ? (value.startsWith("'") ? value.slice(1) : value) : coerceUserEnteredValue(value, locale);
-  worksheet.setCell(cellAddressToA1(cell), nextValue);
-  if (typeof nextValue === "number") applyInputNumberFormat(worksheet, cell, value);
-}
-
-function writeFormula(worksheet: ReturnType<Workbook["getSheet"]>, cell: XlsxCellAddress, formula: string) {
-  if (!formula.trim()) {
-    worksheet.setCell(cellAddressToA1(cell), "");
-  } else {
-    worksheet.setFormula(cellAddressToA1(cell), normalizeFormulaReferences(formula));
-    applyInputNumberFormat(worksheet, cell, formula);
-  }
-}
-
 function applyCellMutationState(
   worksheet: ReturnType<Workbook["getSheet"]>,
   cell: XlsxCellAddress,
@@ -1368,6 +1354,15 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
   const [selectedChartElement, setSelectedChartElement] = React.useState<XlsxChartElementSelection | null>(null);
   const [selectedImageId, setSelectedImageId] = React.useState<string | null>(null);
   const [revision, setRevision] = React.useState(0);
+  const revisionListeners = React.useRef(new Set<() => void>());
+  const subscribeToRevision = React.useCallback((listener: () => void) => {
+    const listeners = revisionListeners.current;
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  }, []);
+  React.useEffect(() => {
+    for (const listener of revisionListeners.current) listener();
+  }, [revision, workbook]);
   const selectionAnchorRef = React.useRef<XlsxCellAddress | null>(null);
   const undoStackRef = React.useRef<HistoryEntry[]>([]);
   const redoStackRef = React.useRef<HistoryEntry[]>([]);
@@ -2504,6 +2499,10 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
   const selectedFormula = selectedChartFormula ?? selectedCellFormula;
   const isLoadDeferred = deferredLoadFileSize !== null;
   const canLoadDeferred = !isLoading && isLoadDeferred;
+  const lastEntry = undoStackRef.current.at(-1);
+  const nextEntry = redoStackRef.current.at(-1);
+  const redoTurnId = nextEntry?.kind === "range-edit" ? nextEntry.turnId : undefined;
+  const undoTurnId = lastEntry?.kind === "range-edit" ? lastEntry.turnId : undefined;
   const canUndo = !readOnly && undoStackRef.current.length > 0;
   const canRedo = !readOnly && redoStackRef.current.length > 0;
 
@@ -2964,14 +2963,30 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     mutations: RangeCellMutation[],
     selectionAfter: XlsxCellRange[],
     activeCellAfter: XlsxCellAddress | null,
-    sortStateAfter: XlsxTableSortState | null = sortState
+    sortStateAfter: XlsxTableSortState | null = sortState,
+    turnId?: string
   ) => {
     if (!activeSheet || isApplyingHistoryRef.current || (mutations.length === 0 && sortStateAfter === sortState)) {
       return;
     }
 
+    const previous = undoStackRef.current.at(-1);
+    if (turnId && previous?.kind === "range-edit" && previous.turnId === turnId &&
+        previous.sheetIndex === activeSheet.workbookSheetIndex && !redoStackRef.current.length) {
+      const byCell = new Map(previous.mutations.map(item => [cellAddressToA1(item.cell), item]));
+      for (const item of mutations) {
+        const address = cellAddressToA1(item.cell);
+        const original = byCell.get(address);
+        byCell.set(address, original ? { ...item, before: original.before } : item);
+      }
+      previous.mutations = Array.from(byCell.values());
+      previous.activeCellAfter = activeCellAfter;
+      previous.selectionAfter = selectionAfter;
+      return;
+    }
     pushHistoryEntry(undoStackRef.current, {
       kind: "range-edit",
+      turnId,
       activeCellAfter,
       activeCellBefore: activeCell,
       mutations,
@@ -3877,6 +3892,12 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     setSelectionRanges(areas);
   }, [findSelectionMerge]);
 
+  const [revealCell, setRevealCell] = React.useState<XlsxCellAddress>();
+  const revealRange = React.useCallback((range: XlsxCellRange) => {
+    selectRanges([range], "start");
+    setRevealCell({ ...range.start });
+  }, [selectRanges]);
+
   const selectRange = React.useCallback((range: XlsxCellRange) => {
     selectRanges([expandHighlightedRange(normalizeRange(range), activeSheet?.mergedRanges ?? [])]);
   }, [activeSheet?.mergedRanges, selectRanges]);
@@ -4001,7 +4022,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     recordCellEditHistory(cell, before, after);
   }, [captureCellMutationState, getActiveWorksheet, readOnly, recordCellEditHistory, refreshWorkbookState, workbook]);
 
-  const applyCellEdits = React.useCallback((sheetName: string, edits: readonly XlsxCellEdit[]) => {
+  const applyCellEdits = React.useCallback((sheetName: string, edits: readonly XlsxCellEdit[], turnId?: string) => {
     const worksheet = getActiveWorksheet();
     if (readOnly || !workbook || !worksheet || activeSheet?.name !== sheetName || activeTab?.kind !== "sheet") {
       throw new Error("The target worksheet is no longer editable.");
@@ -4009,26 +4030,16 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     if (!edits.length) return;
     const originals = new Map<string, { cell: XlsxCellAddress; before: CellMutationState }>();
     for (const edit of edits) {
-      const { row, col } = edit.cell;
-      if (!Number.isInteger(row) || row < 0 || row >= XLSX_MAX_ROWS || !Number.isInteger(col) || col < 0 || col >= XLSX_MAX_COLUMNS ||
-          !(["fill", "value", "formula"] as const).includes(edit.kind) ||
-          getPivotTableAtCell(edit.cell) || worksheet.isMergedSecondary(row, col) ||
-          (edit.kind !== "fill" && worksheet.isSpillTarget(row, col)) || (edit.kind === "fill" ? !/^[a-f0-9]{6}$/i.test(edit.color) : typeof edit.text !== "string")) {
-        throw new Error("Invalid or protected target cell.");
-      }
+      validateCellEdit(worksheet, edit, Boolean(getPivotTableAtCell(edit.cell)));
       const key = cellAddressToA1(edit.cell);
       if (!originals.has(key)) originals.set(key, { cell: edit.cell, before: captureCellMutationState(edit.cell)! });
     }
     try {
-      for (const edit of edits) {
-        if (edit.kind === "fill") worksheet.setCellStyleAt(edit.cell.row, edit.cell.col, { fill: { fillType: "solid", color: { colorType: "rgb", hex: edit.color } } });
-        else if (edit.kind === "formula") writeFormula(worksheet, edit.cell, edit.text);
-        else writeValue(worksheet, edit.cell, edit.text, locale);
-      }
+      for (const edit of edits) writeCellEdit(worksheet, edit, locale);
       const mutations = Array.from(originals.values(), entry => ({ ...entry, after: captureCellMutationState(entry.cell)! }));
       maybeRecalculateWorkbook(workbook);
       refreshWorkbookState(workbook);
-      recordRangeEditHistory(mutations, selectionRanges, activeCell);
+      recordRangeEditHistory(mutations, selectionRanges, activeCell, undefined, turnId);
     } catch (error) {
       for (const { cell, before } of originals.values()) applyCellMutationState(worksheet, cell, before);
       maybeRecalculateWorkbook(workbook);
@@ -4760,6 +4771,11 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       canLoadDeferred,
       canResize,
       canUndo,
+      undoTurnId,
+      redoTurnId,
+      subscribeToRevision,
+      revealCell,
+      revealRange,
       canZoomIn,
       canZoomOut,
       charts,
@@ -4920,6 +4936,11 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       canRedo,
       canResize,
       canUndo,
+      undoTurnId,
+      redoTurnId,
+      subscribeToRevision,
+      revealCell,
+      revealRange,
       canZoomIn,
       canZoomOut,
       charts,

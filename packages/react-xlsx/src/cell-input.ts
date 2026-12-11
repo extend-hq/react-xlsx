@@ -1,7 +1,8 @@
 import type { Worksheet } from "./duke-sheets/generated/duke_sheets_wasm.js";
-import { parseLocaleNumber } from "./number-locale";
-import { getFormulaReferences } from "./formula-references";
-import type { XlsxCellAddress } from "./types";
+import { parseLocaleNumber } from "./number-locale.ts";
+import { getFormulaReferences } from "./formula-references.ts";
+import { cellAddressToA1, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from "./range-reference.ts";
+import type { XlsxCellAddress, XlsxCellEdit } from "./types";
 
 export function isTextCell(worksheet: Worksheet, cell: XlsxCellAddress): boolean {
   const style = worksheet.getCellStyleAt(cell.row, cell.col);
@@ -92,4 +93,42 @@ export function parseClipboardText(text: string): string[][] {
 
 export function quoteClipboardField(value: string): string {
   return /[\t\r\n"]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
+
+export function writeValue(worksheet: Worksheet, cell: XlsxCellAddress, value: string, locale: string) {
+  const nextValue = isTextCell(worksheet, cell) ? (value.startsWith("'") ? value.slice(1) : value) : coerceUserEnteredValue(value, locale);
+  worksheet.setCell(cellAddressToA1(cell), nextValue);
+  if (typeof nextValue === "number") applyInputNumberFormat(worksheet, cell, value);
+}
+
+export function writeFormula(worksheet: Worksheet, cell: XlsxCellAddress, formula: string) {
+  if (!formula.trim()) {
+    worksheet.setCell(cellAddressToA1(cell), "");
+  } else {
+    worksheet.setFormula(cellAddressToA1(cell), normalizeFormulaReferences(formula));
+    applyInputNumberFormat(worksheet, cell, formula);
+  }
+}
+
+export function validateCellEdit(worksheet: Worksheet, edit: XlsxCellEdit, inPivot: boolean) {
+  const { row, col } = edit.cell;
+  const valid = edit.kind === "fill" ? /^[a-f0-9]{6}$/i.test(edit.color)
+    : typeof edit.text === "string" && (edit.kind === "numberFormat" ? !!edit.text.trim() && edit.text.length <= 255
+      : (edit.kind === "value" || edit.kind === "formula") && edit.text.length <= 32767);
+  if (!valid || !Number.isInteger(row) || row < 0 || row >= XLSX_MAX_ROWS ||
+      !Number.isInteger(col) || col < 0 || col >= XLSX_MAX_COLUMNS || inPivot ||
+      worksheet.isMergedSecondary(row, col) ||
+      ((edit.kind === "formula" || edit.kind === "value") && worksheet.isSpillTarget(row, col))) {
+    throw new Error("Invalid or protected target cell.");
+  }
+}
+
+export function writeCellEdit(worksheet: Worksheet, edit: XlsxCellEdit, locale: string) {
+  const { row, col } = edit.cell;
+  if (edit.kind === "fill") {
+    worksheet.setCellStyleAt(row, col, { fill: { fillType: "solid", color: { colorType: "rgb", hex: edit.color } } });
+  } else if (edit.kind === "numberFormat") {
+    worksheet.setCellStyleAt(row, col, { numberFormat: { formatString: edit.text } });
+  } else if (edit.kind === "formula") writeFormula(worksheet, edit.cell, edit.text);
+  else writeValue(worksheet, edit.cell, edit.text, locale);
 }

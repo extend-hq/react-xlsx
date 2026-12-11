@@ -773,19 +773,53 @@ const context = agent.getContext();
 const result = await agent.callTool(toolName, input, toolCallId);
 ```
 
-Supply a getter for the latest controller. React integrations can read it from a ref updated after each render. Vanilla integrations can use the viewer’s `getController()` once a workbook has loaded. A headless host can implement `XlsxWorkbookStore` directly. Its `identity` identifies the open workbook, its `revision` advances on edits, and its `apply` commits a batch atomically.
+Supply a getter for the latest controller. React integrations can read it from a ref updated after each render. Vanilla integrations can use the viewer’s `getController()` once a workbook has loaded. You can also implement `XlsxWorkbookStore` directly. Its `identity` identifies the open workbook, its `revision` advances on edits, and its `apply` commits a batch atomically.
 
 | Tool | Input | Result |
 | --- | --- | --- |
-| `xlsx_read` | Optional worksheet name, A1 range, continuation offset | Populated cells with A1 addresses, displayed values and formulas |
-| `xlsx_find` | Query and optional worksheet, range and offset | Matching values or formulas, ignoring case |
-| `xlsx_edit` | Active sheet name and edits with `address`, `kind` and `text` | Applies or proposes values, formulas and RGB fills |
+| `xlsx_read` | Optional worksheet name, A1 range, continuation offset | Cell addresses, displayed values, formulas and available RGB fills and number formats |
+| `xlsx_find` | Query and optional worksheet, range and offset | Matching values or formulas, ignoring case, with the searched range and scanned cell count |
+| `xlsx_edit` | Active sheet name and edits with `address`, `kind` and `text` | Applies or proposes `value`, `formula`, `fill` (six RGB hex digits) and `numberFormat` (Excel format code) |
+| `xlsx_select` | A1 range on the active sheet | Selects and scrolls to the range when the store supports navigation |
 
 Reads default to the active worksheet’s used range. Supply the returned `nextOffset` with the same arguments to continue. Use `agent.tools` for directly executable tools or `listTools()` and `callTool()` for a transport. A tool-call ID makes retries idempotent within the turn. For typed operations, `createXlsxSession(store, options)` exposes `read`, `find`, and `edit`. Wrap that session with `createXlsxTools(session)` to expose it to a harness.
 
-Direct mode records one undo step per edit call. With `edits: "propose"`, a turn accumulates edits. Display `agent.getProposal()?.edits` for review, then call `accept()` to commit them as one undo step or `discard()` to drop them. Reads show the current workbook while edits await review. Acceptance checks the workbook, revision, active worksheet and editability. Set `readOnly: true` to offer only read and find, or supply `allowEdit(sheet, edit)` to limit an action to its target cells and edit kinds.
+Each edit targets one cell. A call can contain 1–256 edits. Direct mode records one undo step per call unless you pass a shared `turnId` to group consecutive calls. Set `readOnly: true` to omit the edit tool or supply `allowEdit(sheet, edit)` to restrict an action to its intended cells and properties.
 
-The playground loads the selected harness on demand and sends requests to the configured provider or custom API address. API keys stay in page memory and clear on reload. It stages each turn’s edits until the reply completes. Stopping a turn discards pending changes. Formula and heatmap actions always offer Keep and Discard.
+### Review changes
+
+With `edits: "propose"`, the agent accumulates up to 1,024 changes. Reads show the current workbook while edits await review. Repeated edits to a cell’s contents replace the earlier suggestion. Fill and number format changes can be accepted separately.
+
+Pass `onProposal` to receive the review as soon as the first batch arrives, or call `agent.getProposal()` after the turn. Use `proposal.subscribe(listener)` and `proposal.getSnapshot()` for before and after values, selected indices and status. Custom stores can provide `inspectCell` to supply the original values. Call `setSelected(index, false)` to exclude an edit, then `accept()` to apply the selection in one undo step. You can also call `accept({ only: [0, 2] })` or `discard()`. Acceptance checks the workbook identity, revision, active sheet and edit permissions.
+
+React hosts can import `XlsxProposalReview` from `@extend-ai/react-xlsx` and pass a proposal, an optional `readOnly` flag, and an optional `renderReview` callback for custom controls. Disable acceptance until the turn finishes if the model can issue additional calls.
+
+### Edit workbook bytes
+
+In Node, open a workbook once and create one agent per turn. The package loads its bundled spreadsheet runtime without a browser, React or a model provider.
+
+```ts
+import { createXlsxAgent, openXlsxAgentWorkbook } from "@extend-ai/react-xlsx/agent";
+
+async function updateWorkbook(input: Uint8Array) {
+  const store = await openXlsxAgentWorkbook(input);
+  try {
+    const agent = createXlsxAgent(store, { turnId: "totals" });
+    const sheet = store.getState().activeSheet!;
+    agent.session.edit(sheet, [
+      { address: "B5", kind: "formula", text: "=SUM(B2:B4)" },
+      { address: "B5", kind: "numberFormat", text: "0.00" },
+    ]);
+    return await store.getXlsxBytes();
+  } finally {
+    store.dispose();
+  }
+}
+```
+
+Choose the target with `store.setActiveSheet(name)` before starting a turn. Use `session.getRevision()`, `session.subscribe?.(listener)`, `session.undo?.()` and `session.redo?.()` to integrate workbook history. Unchanged headless workbooks return their original bytes. Edited workbooks use the viewer’s XLSX serializer. Keep the original if you need to preserve unsupported package parts such as custom XML or legacy VML.
+
+The playground loads the selected harness on demand and sends requests to the configured provider or custom API address. API keys stay in page memory and clear on reload. Stopping a turn discards pending edits. Formula and heatmap actions always open review. Click a cell address to visit it, uncheck changes to exclude them, or turn off **Follow edits** in settings to keep your current selection. Clippy offers Undo only while that turn is the latest undo step.
 
 ## Context Menus
 

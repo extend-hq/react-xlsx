@@ -134,6 +134,7 @@ export interface AgentSettings {
    */
   openaiApi: "auto" | AgentOpenAIApi;
   proposeEdits: boolean;
+  followEdits: boolean;
 }
 
 export const DEFAULT_SETTINGS: AgentSettings = {
@@ -147,6 +148,7 @@ export const DEFAULT_SETTINGS: AgentSettings = {
   baseURLs: { anthropic: "", openai: "", google: "" },
   openaiApi: "auto",
   proposeEdits: false,
+  followEdits: true,
 };
 
 const SETTINGS_KEY = "react-xlsx-playground.agent.settings";
@@ -219,6 +221,7 @@ export function loadSettings(): AgentSettings {
         ? stored.openaiApi
         : "auto",
     proposeEdits: stored.proposeEdits === true,
+    followEdits: stored.followEdits !== false,
   });
 }
 

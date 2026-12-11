@@ -1175,14 +1175,6 @@ export function App() {
     [settings],
   );
 
-  const getCellStyle = React.useCallback<NonNullable<XlsxViewerProps["getCellStyle"]>>(
-    ({ cell, isTableHeader }) => {
-      if (!settings.bandedRows || isTableHeader || cell.row % 2 !== 1) return undefined;
-      return { backgroundColor: settings.documentDark ? "rgba(63, 178, 122, 0.14)" : "rgba(16, 124, 65, 0.06)" };
-    },
-    [settings.bandedRows, settings.documentDark],
-  );
-
   const sharedOptions = {
     allowFreezeInReadOnly: settings.allowFreezeInReadOnly,
     allowHideInReadOnly: settings.allowHideInReadOnly,
@@ -1201,6 +1193,16 @@ export function App() {
   );
 
   const chat = useWorkbookChat(controller, source);
+  const getCellStyle = React.useCallback<NonNullable<XlsxViewerProps["getCellStyle"]>>(
+    ({ cell, isTableHeader }) => {
+      const preview = chat.previewCells.get(cell.row + ":" + cell.col);
+      if (preview) return { backgroundColor: preview };
+      if (!settings.bandedRows || isTableHeader || cell.row % 2 !== 1) return undefined;
+      return { backgroundColor: settings.documentDark ? "rgba(63, 178, 122, 0.14)" : "rgba(16, 124, 65, 0.06)" };
+    },
+    [chat.previewCells, settings.bandedRows, settings.documentDark],
+  );
+
   const getContextMenuActions: NonNullable<XlsxViewerProps["getContextMenuActions"]> = context =>
     worksheetActions(context, chat.startAction, !controller.getPivotTableAtCell(context.cell, context.sheetName), chat.running);
 

@@ -16579,6 +16579,17 @@ function XlsxGrid({
     syncDrawingViewport(scroller, { immediate: true });
   }
 
+  const lastReveal = React.useRef<XlsxCellAddress | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    const target = controller.revealCell;
+    if (!target || lastReveal.current === target || isLoading) return;
+    const row = rowIndexByActual.get(target.row);
+    const col = colIndexByActual.get(target.col);
+    if (row === undefined || col === undefined) return;
+    lastReveal.current = target;
+    ensureCellVisible(row, col);
+  });
+
   function mergedNavigationIndices(cell: XlsxCellAddress, direction: string) {
     const range = findMergedRange(cell) ?? { start: cell, end: cell };
     const after = (indices: number[], boundary: number) => {

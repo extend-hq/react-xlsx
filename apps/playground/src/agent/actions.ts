@@ -29,8 +29,16 @@ export function worksheetActions(
   const sheet = context.sheetName;
   const ranges = context.selectionRanges?.length ? context.selectionRanges : [context.selection];
   const addresses = ranges
-    .map((range) => cellAddressToA1(range.start) + ":" + cellAddressToA1(range.end))
+    .map(({ start, end }) => {
+      const first = cellAddressToA1(start);
+      const last = cellAddressToA1(end);
+      return first === last ? first : first + ":" + last;
+    })
     .join(", ");
+  const singleCell =
+    ranges.length === 1 &&
+    ranges[0].start.row === ranges[0].end.row &&
+    ranges[0].start.col === ranges[0].end.col;
   const actions: XlsxCustomMenuAction[] = [];
   if (editingAllowed && !context.readOnly) {
     actions.push(
@@ -38,7 +46,15 @@ export function worksheetActions(
         id: "write-formula",
         label: "Write formula",
         disabled: busy,
-        run: () => start(formulaRequest(sheet, context.cell, `using ${addresses} to `), true),
+        run: () =>
+          start(
+            formulaRequest(
+              sheet,
+              context.cell,
+              singleCell ? "to " : `using ${addresses} (exclude the target cell) to `
+            ),
+            true
+          ),
       },
       {
         id: "heatmap",
@@ -48,7 +64,7 @@ export function worksheetActions(
           start({
             sheet,
             review: true,
-            prompt: `Apply a heatmap to numeric cells in ${addresses} on ${sheet} using fill colors.`,
+            prompt: `Apply a heatmap to numeric cells in ${addresses} on ${sheet} using fill colors. Read the values first, then supply one fill edit per numeric cell.`,
             allowEdit: (_, edit) =>
               edit.kind === "fill" &&
               ranges.some(

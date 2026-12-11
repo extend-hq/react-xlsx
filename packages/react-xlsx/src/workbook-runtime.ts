@@ -5,10 +5,10 @@ import { loadSpreadsheetFonts } from "./spreadsheet-fonts";
 import type { WorkerMessage, XlsxWorkerLoadResult } from "./worker-client";
 import { localizeCellNumber, localizeRows } from "./number-locale";
 import type { Workbook } from "./duke-sheets/generated/duke_sheets_wasm.js";
-import { strFromU8, strToU8 } from "fflate";
+import { saveWorkbookPackage } from "./workbook-export";
 import { hydrateWorkbookChartStyles, loadWorkbookChartAssets } from "./charts";
 import { buildThemePaletteFromHex } from "./colors";
-import { getColumnFontMeasurements, getUnmeasuredWorkbookFont, restoreColumnFontMeasurements, collectWorkbookFormControls, mergeWorkbookImageAssets, revokeWorkbookImageAssets, type WorkbookImageAssets, resolveSheetColumnWidthPixels, resolveWorksheetDefaultColumnWidthPixels, resolveWorksheetDefaultRowHeightPixels, resolveWorksheetMergeMetadata } from "./images";
+import { getColumnFontMeasurements, getUnmeasuredWorkbookFont, restoreColumnFontMeasurements, collectWorkbookFormControls, revokeWorkbookImageAssets, type WorkbookImageAssets, resolveSheetColumnWidthPixels, resolveWorksheetDefaultColumnWidthPixels, resolveWorksheetDefaultRowHeightPixels, resolveWorksheetMergeMetadata } from "./images";
 import type { WorkbookStructureAssets } from "./images";
 import { safeCalculate } from "./safe-calculate";
 import { clipboardNumberFormat, readClipboardRawValue } from "./clipboard-cells";
@@ -717,12 +717,7 @@ export function createWorkbookRuntime() {
         if (typeof document === "undefined") installWorkerXmlAdapters();
         const restored = wasmModule.Workbook.fromSnapshot(message.payload.snapshot);
         try {
-          const bytes = restored.saveXlsxBytes();
-          const archive = wasmModule.decodeArchive(bytes) as Record<string, Uint8Array>;
-          const styles = archive["xl/styles.xml"];
-          if (styles) archive["xl/styles.xml"] = strToU8(strFromU8(styles).replace(/&amp;quot;/g, "&quot;").replace(/&amp;apos;/g, "&apos;"));
-          const result = mergeWorkbookImageAssets(bytes, message.payload.assets, message.payload.origins, archive, pivotWorkbook(restored).modifiedPivotCharts());
-          return result;
+          return saveWorkbookPackage(restored, message.payload.assets, message.payload.origins);
         } finally { restored.free(); takeWorkbookXmlRecords(); }
       }
       case "load": {

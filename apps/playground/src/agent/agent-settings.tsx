@@ -320,6 +320,12 @@ export function AgentSettingsView({
             hint="Review cell changes before applying them to the workbook."
             onCheckedChange={checked => change({ proposeEdits: checked })}
           />
+          <SwitchRow
+            checked={settings.followEdits}
+            label="Follow edits"
+            hint="Jump to the first cell the assistant changes in each turn."
+            onCheckedChange={checked => change({ followEdits: checked })}
+          />
         </section>
 
         <Collapsible

@@ -6,23 +6,81 @@ export interface XlsxWorkbookState {
   revision: number;
   activeSheet: string | null;
   selection: string | null;
+  selections?: string[];
   sheets: Array<{ name: string; used: XlsxCellRange }>;
   readOnly: boolean;
 }
 
+export interface XlsxCellInfo {
+  value: string;
+  formula: string;
+  fill?: string;
+  numberFormat?: string;
+}
+
+export function cellFormatting(
+  style: {
+    fill?: { fillType?: string; color?: { hex?: string } };
+    numberFormat?: { formatString?: string };
+  } | null
+): Partial<XlsxCellInfo> {
+  const hex = style?.fill?.color?.hex;
+  const format = style?.numberFormat?.formatString;
+  return {
+    ...(style?.fill?.fillType === "solid" && hex ? { fill: hex.slice(-6) } : {}),
+    ...(format && format !== "General" ? { numberFormat: format } : {}),
+  };
+}
+
 export interface XlsxWorkbookStore {
   getState(): XlsxWorkbookState;
-  readCell(sheet: string, cell: XlsxCellAddress): Promise<{ value: string; formula: string }>;
-  apply(sheet: string, edits: readonly XlsxCellEdit[]): void;
+  readCell(sheet: string, cell: XlsxCellAddress): Promise<XlsxCellInfo>;
+  inspectCell?(sheet: string, cell: XlsxCellAddress): XlsxCellInfo;
+  apply(sheet: string, edits: readonly XlsxCellEdit[], turnId?: string): void;
+  reveal?(sheet: string, range: XlsxCellRange): void;
+  undo?(): void;
+  redo?(): void;
+  subscribe?(listener: () => void): () => void;
+  getXlsxBytes?(): Promise<Uint8Array | null>;
 }
 
 /** Reads the current controller each time a harness calls a tool. */
 export function getXlsxEditorStore(current: () => XlsxViewerController): XlsxWorkbookStore {
   let previousSheets: XlsxViewerController["sheets"] | undefined;
   let sheets: XlsxWorkbookState["sheets"] = [];
+  let previousSelection: XlsxViewerController["selectionRanges"] | undefined;
+  let selections: string[] = [];
+  function inspectCell(name: string, cell: XlsxCellAddress) {
+    const c = current();
+    const sheet = c.sheets.find((s) => s.name === name);
+    const worksheet = sheet && c.workbook?.getSheet(sheet.workbookSheetIndex);
+    if (!worksheet || c.isLoading) throw new Error("Worksheet unavailable.");
+    try {
+      const active = c.activeSheet?.name === name;
+      const formula = worksheet.getFormulaAt(cell.row, cell.col) ?? "";
+      return {
+        value: active
+          ? c.getCellDisplayValue(cell)
+          : worksheet.getFormattedValueAt(cell.row, cell.col) ||
+            (formula && sheet.cachedFormulaValues[cellAddressToA1(cell)]) ||
+            "",
+        formula,
+        ...cellFormatting(worksheet.getCellStyleAt(cell.row, cell.col)),
+      };
+    } finally {
+      worksheet.free();
+    }
+  }
   return {
+    inspectCell,
     getState() {
       const c = current();
+      if (c.selectionRanges !== previousSelection) {
+        previousSelection = c.selectionRanges;
+        selections = c.selectionRanges.map(
+          ({ start, end }) => cellAddressToA1(start) + ":" + cellAddressToA1(end)
+        );
+      }
       if (c.sheets !== previousSheets) {
         previousSheets = c.sheets;
         sheets = c.sheets.map((s) => ({
@@ -38,6 +96,7 @@ export function getXlsxEditorStore(current: () => XlsxViewerController): XlsxWor
         revision: c.revision,
         activeSheet: c.activeTab?.kind === "sheet" && !c.isLoading ? c.activeSheet?.name ?? null : null,
         selection: c.selectedRangeAddress,
+        selections,
         readOnly: c.readOnly || !c.workbook,
         sheets,
       };
@@ -50,21 +109,19 @@ export function getXlsxEditorStore(current: () => XlsxViewerController): XlsxWor
         const result = await c.getCellSnapshotAsync(sheet.workbookSheetIndex, cell.row, cell.col);
         return { value: result.displayValue, formula: result.formula };
       }
-      if (c.activeSheet?.name === name)
-        return { value: c.getCellDisplayValue(cell), formula: c.getCellFormula(cell) };
-      const worksheet = c.workbook?.getSheet(sheet.workbookSheetIndex);
-      if (!worksheet) throw new Error("Worksheet unavailable.");
-      const formula = worksheet.getFormulaAt(cell.row, cell.col) ?? "";
-      return {
-        value:
-          worksheet.getFormattedValueAt(cell.row, cell.col) ||
-          sheet.cachedFormulaValues[cellAddressToA1(cell)] ||
-          "",
-        formula,
-      };
+      return inspectCell(name, cell);
     },
-    apply(sheet, edits) {
-      current().applyCellEdits(sheet, edits);
+    apply(sheet, edits, turnId) {
+      current().applyCellEdits(sheet, edits, turnId);
     },
+    reveal(sheet, range) {
+      const c = current();
+      if (sheet !== c.activeSheet?.name) throw new Error("Open the target worksheet first.");
+      c.revealRange(range);
+    },
+    subscribe: (listener) => current().subscribeToRevision(listener),
+    undo: () => current().undo(),
+    redo: () => current().redo(),
+    getXlsxBytes: () => current().getXlsxBytes(),
   };
 }

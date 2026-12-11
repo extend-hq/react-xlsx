@@ -2,3 +2,4 @@ export { __createContentNode, __createContentRoot, __createControlledViewer } fr
 export { XlsxFileSizeLimitExceededError, formatBinaryBytes } from "./errors";
 export { canUseConfiguredWasmSourceInWorker, getConfiguredWorkerWasmSource, getSheetsWasmModule } from "./wasm";
 export type { WorkerWasmSource } from "./wasm";
+export { retainWorkbookPackage } from "./workbook-export";

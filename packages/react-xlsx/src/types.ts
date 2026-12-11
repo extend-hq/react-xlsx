@@ -1233,7 +1233,12 @@ export interface XlsxViewerLayout {
 
 export interface XlsxViewerController extends XlsxViewerPivots, XlsxViewerLayout {
   /** Applies a batch to the named active sheet as one undo step. */
-  applyCellEdits(sheetName: string, edits: readonly XlsxCellEdit[]): void;
+  applyCellEdits(sheetName: string, edits: readonly XlsxCellEdit[], turnId?: string): void;
+  readonly undoTurnId?: string;
+  readonly redoTurnId?: string;
+  subscribeToRevision(listener: () => void): () => void;
+  readonly revealCell?: XlsxCellAddress;
+  revealRange(range: XlsxCellRange): void;
   activeCell: XlsxCellAddress | null;
   activeCellAddress: string | null;
   activeSheet: XlsxSheetData | null;
@@ -1483,7 +1488,7 @@ export interface XlsxCustomMenuAction {
 }
 
 export type XlsxCellEdit = { cell: XlsxCellAddress } & (
-  | { kind: "value" | "formula"; text: string }
+  | { kind: "value" | "formula" | "numberFormat"; text: string }
   | { kind: "fill"; color: string }
 );
 

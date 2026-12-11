@@ -1,0 +1,143 @@
+import { ArrowRight, Redo2, Undo2 } from "lucide-react";
+import { XlsxProposalReview } from "@extend-ai/react-xlsx";
+import type { XlsxProposal } from "@extend-ai/react-xlsx/agent";
+import { Button } from "@/components/ui/button";
+import type { WorkbookChat } from "./use-workbook-chat";
+
+function Sample({ value, fill }: { value: string; fill: boolean }) {
+  return (
+    <span title={value} className="inline-flex min-w-0 items-center gap-1">
+      {fill && value && (
+        <span className="size-3 shrink-0 rounded-sm border" style={{ backgroundColor: "#" + value }} />
+      )}
+      <span className="truncate">{value || (fill ? "No fill" : "Blank")}</span>
+    </span>
+  );
+}
+
+export function ProposalCard({
+  chat,
+  proposal,
+  id,
+  revision,
+  readOnly,
+}: {
+  chat: WorkbookChat;
+  proposal: XlsxProposal;
+  id: string;
+  revision?: number;
+  readOnly: boolean;
+}) {
+  const stale = revision !== chat.revision;
+  const otherSheet = chat.sheet !== proposal.sheet;
+  return (
+    <XlsxProposalReview
+      proposal={proposal}
+      readOnly={readOnly || chat.running || stale || otherSheet}
+      renderReview={(review) => {
+        const open = review.status === "open";
+        const undone = chat.redoTurnId === id;
+        const count = open ? review.selected.length : review.acceptedIndices.length;
+        if (review.status === "discarded")
+          return (
+            <p role="status" className="text-xs text-muted-foreground">
+              Changes discarded
+            </p>
+          );
+        return (
+          <div className="overflow-hidden rounded-xl border text-xs">
+            <div className="flex items-center justify-between gap-2 bg-muted/50 px-3 py-2 font-medium">
+              <span className="truncate">
+                {open ? "Proposed · " : ""}
+                {proposal.sheet}
+              </span>
+              <span className="shrink-0 text-muted-foreground" role="status">
+                {count} of {review.edits.length} {open ? "selected" : undone ? "undone" : "applied"}
+              </span>
+            </div>
+            <ul className="max-h-52 divide-y overflow-auto">
+              {review.edits.map(({ label, before, after, operation }, index) => {
+                if (!open && !review.acceptedIndices.includes(index)) return null;
+                const fill = operation.kind === "fill";
+                return (
+                  <li className="flex items-center gap-2 px-3 py-2" key={index}>
+                    {open && (
+                      <input
+                        type="checkbox"
+                        className="accent-brand"
+                        aria-label={`Include ${label} ${operation.kind}`}
+                        disabled={chat.running}
+                        checked={review.selected.includes(index)}
+                        onChange={(e) => review.setSelected(index, e.target.checked)}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      title={`Go to ${proposal.sheet}!${label}`}
+                      onClick={() => chat.reveal(proposal.sheet, operation.cell)}
+                      className="min-w-8 text-left font-medium text-brand hover:underline"
+                    >
+                      {label}
+                    </button>
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[11px]">
+                      {before !== undefined && (
+                        <>
+                          <span className="flex min-w-0 max-w-[40%] text-muted-foreground">
+                            <Sample value={before} fill={fill} />
+                          </span>
+                          <ArrowRight className="size-3 shrink-0 text-muted-foreground" />
+                        </>
+                      )}
+                      <Sample value={after} fill={fill} />
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            {open && !chat.running && (
+              <>
+                {(review.error || stale || otherSheet) && (
+                  <p role="alert" className="px-3 pt-2 text-destructive">
+                    {review.error ||
+                      (stale
+                        ? "Workbook changed. Request a fresh proposal."
+                        : `Open ${proposal.sheet} to apply these changes.`)}
+                  </p>
+                )}
+                <div className="flex gap-1 border-t px-3 py-2">
+                  <Button
+                    size="xs"
+                    className="bg-brand text-brand-foreground"
+                    disabled={!review.canAccept}
+                    onClick={review.accept}
+                  >
+                    Keep
+                  </Button>
+                  <Button size="xs" variant="ghost" onClick={review.reject}>
+                    Discard
+                  </Button>
+                </div>
+              </>
+            )}
+            {!open && undone && (
+              <div className="border-t px-2 py-1">
+                <Button size="xs" variant="ghost" disabled={chat.running} onClick={() => chat.redoTurn(id)}>
+                  <Redo2 />
+                  Redo changes
+                </Button>
+              </div>
+            )}
+            {!open && chat.undoTurnId === id && (
+              <div className="border-t px-2 py-1">
+                <Button size="xs" variant="ghost" disabled={chat.running} onClick={() => chat.undoTurn(id)}>
+                  <Undo2 />
+                  Undo changes
+                </Button>
+              </div>
+            )}
+          </div>
+        );
+      }}
+    />
+  );
+}

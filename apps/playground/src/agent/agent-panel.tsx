@@ -21,9 +21,11 @@ import { harnessInfo, modelLabel, PROVIDERS } from "./settings";
 import type { WorkbookChat } from "./use-workbook-chat";
 import clippyImage from "./clippy.webp";
 import "./clippy-motion.css";
-import { cellAddressToA1 } from "@extend-ai/react-xlsx/agent";
+import { parseXlsxRange } from "@extend-ai/react-xlsx";
+import { ProposalCard } from "./proposal-card";
 
 const activities = {
+  xlsx_select: ["Select cells", "Searching"],
   xlsx_read: ["Read cells", "CheckingSomething"],
   xlsx_find: ["Find cells", "Searching"],
   xlsx_edit: ["Prepare cell edits", "Writing"],
@@ -49,7 +51,7 @@ export function AgentPanel({
   }, [chat.turns]);
   React.useEffect(() => {
     if (!chat.settingsOpen) composer.current?.focus({ preventScroll: true });
-  }, [chat.settingsOpen]);
+  }, [chat.settingsOpen, chat.request]);
   const openSettings = () => chat.setSettingsOpen(true);
   return (
     <aside
@@ -176,25 +178,62 @@ export function AgentPanel({
                         tool.name,
                         "CheckingSomething",
                       ];
+                      const input = tool.input as
+                        | { range?: string; query?: string; edits?: unknown[] }
+                        | undefined;
+                      const detail = Array.isArray(input?.edits)
+                        ? input.edits.length + (input.edits.length === 1 ? " edit" : " edits")
+                        : input?.query ?? input?.range;
                       return (
-                        <details key={tool.id} className="rounded-md border px-2 py-1.5 text-xs">
-                          <summary className="flex cursor-pointer items-center gap-2">
-                            <ClippyToolIcon
-                              animation={animation}
-                              active={working && tool.result === undefined}
-                              justFinished={false}
-                              icon={<Check className="size-3" />}
-                            />
-                            {label}
-                            {tool.failed && " · Failed"}
-                            <ChevronsUpDown className="ms-auto size-3 text-muted-foreground" />
-                          </summary>
-                          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all">
-                            {JSON.stringify(tool.input, null, 2)}
-                            {"\n"}
-                            {tool.result}
-                          </pre>
-                        </details>
+                        <div key={tool.id} className="rounded-md border px-2 py-1.5 text-xs">
+                          <details>
+                            <summary className="flex cursor-pointer items-center gap-2">
+                              <ClippyToolIcon
+                                animation={animation}
+                                active={working && tool.result === undefined}
+                                justFinished={false}
+                                icon={<Check className="size-3" />}
+                              />
+                              {label}
+                              {typeof detail === "string" && (
+                                <span className="truncate text-muted-foreground">{detail}</span>
+                              )}
+                              {tool.failed && " · Failed"}
+                              <ChevronsUpDown className="ms-auto size-3 text-muted-foreground" />
+                            </summary>
+                            <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all">
+                              {JSON.stringify(tool.input, null, 2)}
+                              {"\n"}
+                              {tool.result}
+                            </pre>
+                          </details>
+                          {tool.page && tool.name === "xlsx_find" && (
+                            <div className="mt-1.5 space-y-1 border-t pt-1.5">
+                              <p className="truncate text-muted-foreground">
+                                {tool.page.sheet}!{tool.page.range} · {tool.page.cells.length}{" "}
+                                {tool.page.cells.length === 1 ? "match" : "matches"}
+                                {tool.page.nextOffset || tool.page.offset > 0 ? " on this page" : ""}
+                              </p>
+                              <div className="max-h-32 overflow-y-auto">
+                                {tool.page.cells.map(({ address, value, formula }) => (
+                                  <button
+                                    key={address}
+                                    type="button"
+                                    className="flex w-full items-center gap-2 rounded px-1 py-1 text-left hover:bg-muted"
+                                    onClick={() => {
+                                      const parsed = parseXlsxRange(address);
+                                      if (parsed && tool.page)
+                                        chat.reveal(tool.page.sheet, parsed.range.start);
+                                    }}
+                                  >
+                                    <span className="font-medium text-brand">{address}</span>
+                                    <span className="truncate">{value || formula}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                     {turn.text && <Markdown text={turn.text} />}
@@ -205,30 +244,18 @@ export function AgentPanel({
                       </p>
                     )}
                     {turn.proposal && (
-                      <div className="rounded-xl border p-3">
-                        <p className="mb-2 text-[13px] font-semibold">
-                          Proposed changes · {turn.proposal.sheet}
-                        </p>
-                        <ul className="mb-2 max-h-40 overflow-auto text-xs">
-                          {turn.proposal.edits.map((edit, i) => (
-                            <li className="break-all py-0.5 font-mono" key={i}>
-                              {cellAddressToA1(edit.cell)} ·{" "}
-                              {edit.kind === "fill" ? "#" + edit.color : edit.text || "(clear)"}
-                            </li>
-                          ))}
-                        </ul>
-                        <div className="flex gap-1">
-                          <Button
-                            size="xs"
-                            disabled={readOnly || running}
-                            onClick={() => chat.decide(turn, true)}
-                          >
-                            Keep
-                          </Button>
-                          <Button size="xs" variant="ghost" onClick={() => chat.decide(turn, false)}>
-                            Discard
-                          </Button>
-                        </div>
+                      <ProposalCard
+                        proposal={turn.proposal}
+                        revision={turn.revision}
+                        id={turn.id}
+                        chat={chat}
+                        readOnly={readOnly}
+                      />
+                    )}
+                    {turn.usage && !working && (
+                      <div className="text-[11px] text-muted-foreground">
+                        {turn.model} · {turn.usage.inputTokens.toLocaleString()} input ·{" "}
+                        {turn.usage.outputTokens.toLocaleString()} output tokens
                       </div>
                     )}
                   </div>
@@ -265,7 +292,7 @@ export function AgentPanel({
               <InputGroupTextarea
                 ref={composer}
                 aria-label="Message the assistant"
-                className="max-h-44 min-h-10 text-[13px]"
+                className="text-[13px] [&_textarea]:max-h-44 [&_textarea]:min-h-10"
                 placeholder={available ? "Ask about this workbook…" : "Open a worksheet to chat…"}
                 rows={1}
                 value={chat.draft}

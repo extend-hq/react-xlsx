@@ -1,6 +1,7 @@
 import type { XlsxCellEdit } from "../types";
 import { cellAddressToA1, parseXlsxRange } from "../range-reference.ts";
-import type { XlsxWorkbookStore } from "./store.ts";
+import { createProposal, type XlsxProposal } from "./proposal.ts";
+import type { XlsxCellInfo, XlsxWorkbookStore } from "./store.ts";
 
 export interface XlsxReadOptions {
   sheet?: string;
@@ -8,21 +9,24 @@ export interface XlsxReadOptions {
   offset?: number;
 }
 
+export type XlsxReadResult = {
+  sheet: string;
+  range: string;
+  cells: Array<XlsxCellInfo & { address: string }>;
+  offset: number;
+  scanned: number;
+  nextOffset?: number;
+};
+
 export interface XlsxEditInput {
   address: string;
-  kind: "value" | "formula" | "fill";
+  kind: XlsxCellEdit["kind"];
   text: string;
-}
-
-export interface XlsxProposal {
-  readonly sheet: string;
-  readonly edits: readonly XlsxCellEdit[];
-  accept(): void;
-  discard(): void;
 }
 
 export interface XlsxAgentOptions {
   readOnly?: boolean;
+  onProposal?: (proposal: XlsxProposal) => void;
   edits?: "apply" | "propose" | "off";
   allowEdit?: (sheet: string, edit: XlsxCellEdit) => boolean;
   signal?: AbortSignal;
@@ -46,17 +50,17 @@ function parseEdits(input: unknown): XlsxCellEdit[] {
       throw new Error("Each edit requires one A1 address and cell text.");
     }
     const cell = parsed.range.start;
+    if (kind === "numberFormat" && text.trim() && text.length <= 255) return { cell, kind, text };
     if (kind === "value") return { cell, kind, text };
     if (kind === "formula" && text.replace(/^=/, "").trim()) return { cell, kind, text };
     if (kind === "fill" && /^[a-f0-9]{6}$/i.test(text)) return { cell, kind, color: text };
-    throw new Error("Expected a value, a formula, or a six-digit fill color.");
+    throw new Error("Expected a value, a formula, a number format, or a six-digit fill color.");
   });
 }
 
 export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOptions = {}) {
   const initial = store.getState();
-  let pending: XlsxCellEdit[] = [];
-  let proposal: XlsxProposal | undefined;
+  let pending: ReturnType<typeof createProposal> | undefined;
   const mode = initial.readOnly || options.readOnly ? "off" : options.edits ?? "apply";
 
   function state() {
@@ -65,7 +69,7 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
     if (current.identity !== initial.identity) throw new Error("The workbook has changed.");
     return current;
   }
-  function writable(sheet: string) {
+  function writable(sheet: string, checkRevision = true) {
     const current = state();
     if (
       mode === "off" ||
@@ -75,16 +79,16 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
     ) {
       throw new Error("The target worksheet is no longer editable in this turn.");
     }
-    if (mode === "propose" && current.revision !== initial.revision)
+    if (checkRevision && mode === "propose" && current.revision !== initial.revision)
       throw new Error("The workbook changed. Request a fresh proposal.");
   }
-  async function scan(args: XlsxReadOptions, query = "") {
+  async function scan(args: XlsxReadOptions, query = ""): Promise<XlsxReadResult> {
     const current = state();
-    const name = args.sheet ?? initial.activeSheet;
+    const parsed = args.range === undefined ? undefined : parseXlsxRange(String(args.range));
+    const name = args.sheet ?? parsed?.sheetName ?? initial.activeSheet;
     const sheet = current.sheets.find((s) => s.name === name);
     if (!sheet) throw new Error("Unknown worksheet.");
 
-    const parsed = args.range === undefined ? undefined : parseXlsxRange(String(args.range));
     if (
       args.range !== undefined &&
       (!parsed || parsed.kind !== "cells" || (parsed.sheetName && parsed.sheetName !== sheet.name))
@@ -107,7 +111,7 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
       };
       const data = await store.readCell(sheet.name, cell);
       if (
-        (!data.value && !data.formula) ||
+        (!data.value && !data.formula && !data.fill && !data.numberFormat) ||
         (query && ![data.value, data.formula].some((text) => text.toLowerCase().includes(query)))
       )
         continue;
@@ -116,40 +120,44 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
     }
     if (state().revision !== current.revision)
       throw new Error("The workbook changed during the read. Retry the call.");
-    return { sheet: sheet.name, cells, ...(offset < count ? { nextOffset: offset } : {}) };
+    return {
+      sheet: sheet.name,
+      range: cellAddressToA1(range.start) + ":" + cellAddressToA1(range.end),
+      offset: start,
+      scanned: offset - start,
+      cells,
+      ...(offset < count ? { nextOffset: offset } : {}),
+    };
   }
 
-  function edit(sheet: string, input: readonly XlsxEditInput[]) {
+  function edit(sheet: string, input: readonly XlsxEditInput[], turnId = options.turnId) {
     const edits = parseEdits(input);
-    writable(sheet);
-    const { allowEdit } = options;
-    if (allowEdit && edits.some((edit) => !allowEdit(sheet, edit)))
-      throw new Error("The edit falls outside the requested action.");
-    if (mode === "apply") store.apply(sheet, edits);
+    function check(batch: XlsxCellEdit[]) {
+      writable(sheet);
+      const { allowEdit } = options;
+      if (allowEdit && batch.some((edit) => !allowEdit(sheet, edit)))
+        throw new Error("The edit falls outside the requested action.");
+    }
+    check(edits);
+    if (mode === "apply") store.apply(sheet, edits, turnId);
     else {
-      if (pending.length + edits.length > 1024)
-        throw new Error("A proposal can contain up to 1024 cell edits.");
-      pending.push(...edits);
-      if (!proposal) {
-        const entry: XlsxProposal = {
+      const entry =
+        pending ??
+        createProposal(
           sheet,
-          get edits() {
-            return pending.map((edit) => ({ ...edit, cell: { ...edit.cell } }));
+          store,
+          (batch) => {
+            check(batch);
+            store.apply(sheet, batch, turnId);
           },
-          accept() {
-            if (proposal !== entry) throw new Error("This proposal has closed.");
-            writable(sheet);
-            store.apply(sheet, pending);
-            entry.discard();
-          },
-          discard() {
-            if (proposal === entry) {
-              pending = [];
-              proposal = undefined;
-            }
-          },
-        };
-        proposal = entry;
+          () => {
+            pending = undefined;
+          }
+        );
+      entry.add(edits);
+      if (!pending) {
+        pending = entry;
+        options.onProposal?.(entry.proposal);
       }
     }
     return { status: mode === "apply" ? "applied" : "proposed", count: edits.length };
@@ -169,13 +177,50 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
       return JSON.stringify({
         activeSheet: initial.activeSheet,
         selection: initial.selection,
+        selections: initial.selections,
         sheets: current.sheets.map((s) => ({
           name: s.name,
           range: cellAddressToA1(s.used.start) + ":" + cellAddressToA1(s.used.end),
         })),
       });
     },
-    getProposal: () => proposal,
+    getProposal: () => pending?.proposal,
+    getRevision: () => state().revision,
+    subscribe: store.subscribe?.bind(store),
+    getXlsxBytes:
+      store.getXlsxBytes &&
+      (() => {
+        state();
+        return store.getXlsxBytes!();
+      }),
+    undo:
+      store.undo &&
+      (() => {
+        writable(initial.activeSheet ?? "", false);
+        store.undo!();
+      }),
+    redo:
+      store.redo &&
+      (() => {
+        writable(initial.activeSheet ?? "", false);
+        store.redo!();
+      }),
+    reveal:
+      store.reveal &&
+      ((range: string) => {
+        const parsed = parseXlsxRange(range);
+        const sheet = state().activeSheet;
+        if (
+          !sheet ||
+          sheet !== initial.activeSheet ||
+          !parsed ||
+          parsed.kind !== "cells" ||
+          (parsed.sheetName && parsed.sheetName !== sheet)
+        )
+          throw new Error("Expected a range on the active worksheet.");
+        store.reveal!(sheet, parsed.range);
+        return { sheet, range };
+      }),
   };
 }
 
