@@ -672,3 +672,96 @@ test("a harness can request a focused retry schema without changing permissions 
   const disabled = await a.callTool("xlsx_edit", { ops: [{ op: "deleteSheet", sheet }] });
   assert.equal(a.toolsForRetry(disabled), a.tools);
 });
+for (const { rows, columns, ref, dataRow, dataCol, total } of [
+  { rows: ["Group"], columns: [], ref: "G1:H4", dataRow: 1, dataCol: 1, total: "H4" },
+  { rows: ["Group"], columns: ["Year"], ref: "G1:J5", dataRow: 2, dataCol: 1, total: "J5" },
+  { rows: [], columns: ["Year"], ref: "G1:J3", dataRow: 2, dataCol: 1, total: "J3" },
+  { rows: [], columns: [], ref: "G1:G2", dataRow: 1, dataCol: 0, total: "G2" },
+]) {
+  test(`pivot output and saved location agree after refresh at ${ref}`, async (t) => {
+    const { store, input } = fixture();
+    t.after(() => store.dispose());
+    const agent = createXlsxAgent(store, { edits: "propose" });
+    const result = await agent.callTool("xlsx_edit", {
+      ops: [
+        ...["Year", "2023", "2023", "2024"].map((value, i) => ({
+          op: "setValue",
+          sheet,
+          address: "C" + (i + 1),
+          value,
+        })),
+        { op: "setValue", sheet, address: "J6", value: "Retain" },
+        {
+          op: "createPivot",
+          sheet,
+          name: "Summary",
+          range: "A1:C4",
+          destination: "G1",
+          valueField: "Amount",
+          rows,
+          columns,
+        },
+        { op: "refreshPivot", sheet, name: "Summary" },
+      ],
+    });
+    assert.deepEqual(result.structuredContent?.refused, [], result.content[0].text);
+    assert.equal((await agent.session.read({ sheet, range: total })).cells[0].value, "6");
+    assert.deepEqual(await store.getXlsxBytes(), input);
+    await agent.getProposal()!.accept();
+    const bytes = await store.getXlsxBytes();
+    const parts = new Parts(unzipSync(bytes));
+    const location = child(parts.get("xl/pivotTables/pivotTable1.xml"), "location")!;
+    assert.equal(location.getAttribute("ref"), ref);
+    assert.equal(location.getAttribute("firstHeaderRow"), "1");
+    assert.equal(location.getAttribute("firstDataRow"), String(dataRow));
+    assert.equal(location.getAttribute("firstDataCol"), String(dataCol));
+    const reopened = Workbook.fromBytes(bytes);
+    try {
+      assert.equal(inspectWorkbook(reopened, sheet, ref).pivots[0].outputRange, ref);
+      assert.equal(cell(reopened, total), "6");
+      assert.equal(cell(reopened, "J6"), "Retain");
+      if (columns.length) {
+        assert.equal(cell(reopened, "H1"), "Column Labels");
+        const ws = reopened.getSheetByName(sheet);
+        const year = ws.getCell("H2");
+        try {
+          assert.equal(year.asNumber(), 2023);
+        } finally {
+          year.free();
+          ws.free();
+        }
+      }
+      if (rows.length) assert.equal(cell(reopened, "G" + dataRow), "Row Labels");
+      else assert.equal(cell(reopened, "G" + (columns.length ? 3 : 1)), "sum of Amount");
+    } finally {
+      reopened.free();
+    }
+    store.undo();
+    assert.deepEqual(await store.getXlsxBytes(), input);
+    store.redo();
+    assert.deepEqual(await store.getXlsxBytes(), bytes);
+  });
+}
+
+test("grouped pivot reserves its caption row before checking occupied cells", async (t) => {
+  const { store, input } = fixture();
+  t.after(() => store.dispose());
+  const agent = createXlsxAgent(store, { edits: "propose" });
+  const result = await agent.callTool("xlsx_edit", {
+    ops: [
+      { op: "setValue", sheet, address: "G3", value: "Retain" },
+      {
+        op: "createPivot",
+        sheet,
+        name: "Summary",
+        range: "A1:B4",
+        destination: "G1",
+        valueField: "Amount",
+        columns: ["Group"],
+      },
+    ],
+  });
+  assert.match(result.content[0].text, /would overwrite G3/);
+  agent.getProposal()!.discard();
+  assert.deepEqual(await store.getXlsxBytes(), input);
+});

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Sparkles } from "lucide-react";
 import type { XlsxContextMenuAction, XlsxContextMenuRenderProps } from "@extend-ai/react-xlsx";
-import { ContextMenu, ContextMenuCheckboxItem, ContextMenuItem, ContextMenuPopup, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubTrigger } from "@/components/ui/context-menu";
+import { ContextMenu, ContextMenuTrigger, ContextMenuCheckboxItem, ContextMenuItem, ContextMenuPopup, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubTrigger } from "@/components/ui/context-menu";
 
 export function FormulaContextMenu({ menu }: { menu: XlsxContextMenuRenderProps }) {
   const [host, setHost] = React.useState<HTMLDivElement | null>(null);
@@ -24,6 +24,7 @@ export function FormulaContextMenu({ menu }: { menu: XlsxContextMenuRenderProps 
   return (
     <div ref={setHost} className={menu.isDark ? "dark" : undefined} style={{ width: 1, height: 1 }} onKeyDown={event => event.stopPropagation()}>
       <ContextMenu open={host !== null} onOpenChange={open => { if (!open) menu.closeMenu(); }}>
+        <ContextMenuTrigger className="block size-px" />
         <ContextMenuPopup anchor={host} positionMethod="fixed" portalProps={{ container: host }} side="bottom" sideOffset={0} align="start" finalFocus={false} className="w-56">
           {renderActions(menu.actions)}
           {menu.error && <p role="alert" className="px-2 py-1 text-xs text-destructive">{menu.error}</p>}

@@ -1,3 +1,6 @@
+import { Glass } from "@/skins/glass";
+import { AgentSymbol } from "@/skins/agent-symbol";
+import { cn } from "@/lib/utils";
 import * as React from "react";
 import {
   ArrowLeft,
@@ -7,6 +10,7 @@ import {
   PencilLine,
   Settings2,
   Square,
+  SquareDashed,
   SquarePen,
   X,
 } from "lucide-react";
@@ -24,6 +28,9 @@ import "./clippy-motion.css";
 import { parseXlsxRange } from "@extend-ai/react-xlsx";
 import { editOutcome } from "./outcomes";
 import { ProposalCard } from "./proposal-card";
+
+const BRAND_BUTTON =
+  "border-brand bg-brand text-brand-foreground shadow-brand/24 hover:bg-brand/90 data-pressed:bg-brand/90";
 
 const activities = {
   xlsx_inspect: ["Inspect workbook", "CheckingSomething"],
@@ -64,6 +71,7 @@ export function AgentPanel({
         {chat.settingsOpen ? (
           <Button
             aria-label="Back to the conversation"
+            className="-ms-1.5"
             size="icon-sm"
             variant="ghost"
             onClick={() => chat.setSettingsOpen(false)}
@@ -71,17 +79,19 @@ export function AgentPanel({
             <ArrowLeft />
           </Button>
         ) : (
-          <img alt="" src={clippyImage} className="size-5 object-contain" />
+          <AgentSymbol>
+            <img alt="" src={clippyImage} className="size-5 shrink-0 object-contain" />
+          </AgentSymbol>
         )}
         <h2 className="text-[13px] font-semibold">
           {chat.settingsOpen ? "Assistant settings" : "Assistant"}
         </h2>
         {!chat.settingsOpen && (
-          <span className="truncate text-xs text-muted-foreground">
+          <span className="min-w-0 truncate text-xs text-muted-foreground">
             {harnessInfo(settings.harness).label}
           </span>
         )}
-        <div className="ms-auto flex gap-0.5">
+        <div className="ms-auto flex shrink-0 gap-0.5">
           {!chat.settingsOpen && (
             <>
               <Button
@@ -132,6 +142,7 @@ export function AgentPanel({
                         className="rounded-lg border px-3 py-2 text-left text-[13px] shadow-xs hover:bg-accent"
                         onClick={() => chat.submit(prompt)}
                       >
+                        <Glass kind="button" />
                         {prompt}
                       </button>
                     ))}
@@ -143,7 +154,7 @@ export function AgentPanel({
                     Pick a harness and a model, then enter your {PROVIDERS[settings.provider].label} API key
                     for this page session.
                   </p>
-                  <Button size="sm" className="bg-brand text-brand-foreground" onClick={openSettings}>
+                  <Button size="sm" className={BRAND_BUTTON} onClick={openSettings}>
                     Set up a model
                   </Button>
                 </div>
@@ -281,14 +292,16 @@ export function AgentPanel({
                       </p>
                     )}
                     {turn.proposal && (
-                      <ProposalCard
-                        undone={turn.undone}
-                        proposal={turn.proposal}
-                        revision={turn.revision}
-                        id={turn.id}
-                        chat={chat}
-                        readOnly={readOnly}
-                      />
+                      <MessageContent className="w-full">
+                        <ProposalCard
+                          undone={turn.undone}
+                          proposal={turn.proposal}
+                          revision={turn.revision}
+                          id={turn.id}
+                          chat={chat}
+                          readOnly={readOnly}
+                        />
+                      </MessageContent>
                     )}
                     {turn.usage && !working && (
                       <div className="text-[11px] text-muted-foreground">
@@ -326,11 +339,11 @@ export function AgentPanel({
               </button>
             )}
             {readOnly && <p className="px-1 text-[11px] text-muted-foreground">Read only is on.</p>}
-            <InputGroup className="rounded-xl">
+            <InputGroup className="rounded-xl **:[textarea]:min-h-10 **:[textarea]:max-sm:min-h-10">
               <InputGroupTextarea
                 ref={composer}
                 aria-label="Message the assistant"
-                className="text-[13px] [&_textarea]:max-h-44 [&_textarea]:min-h-10"
+                className="max-h-44 overflow-y-auto text-[13px] leading-relaxed [scrollbar-width:thin]"
                 placeholder={available ? "Ask about this workbook…" : "Open a worksheet to chat…"}
                 rows={1}
                 value={chat.draft}
@@ -342,13 +355,18 @@ export function AgentPanel({
                   }
                 }}
               />
-              <InputGroupAddon align="block-end" className="gap-1">
+              <InputGroupAddon align="block-end" className="gap-1.5 pt-0.5">
                 <button
-                  type="button"
+                  className={cn(
+                    "flex h-6 min-w-0 max-w-[46%] items-center gap-1 rounded-md px-1.5 text-xs outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
+                    ready ? "text-muted-foreground hover:text-foreground" : "text-brand"
+                  )}
                   onClick={openSettings}
-                  className="flex min-w-0 items-center gap-1 truncate text-xs"
+                  title="Harness, model and key"
+                  type="button"
                 >
-                  <Settings2 className="size-3.5 shrink-0" />
+                  <Glass kind="button" />
+                  <Settings2 aria-hidden="true" className="size-3.5! shrink-0" />
                   <span className="truncate">
                     {ready
                       ? modelLabel(settings.provider, settings.models[settings.provider])
@@ -357,42 +375,54 @@ export function AgentPanel({
                 </button>
                 {!readOnly && (
                   <button
-                    type="button"
+                    aria-label="Propose edits"
                     aria-pressed={settings.proposeEdits}
+                    className={cn(
+                      "flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
+                      settings.proposeEdits ? "bg-brand/10 text-brand" : "text-muted-foreground"
+                    )}
                     onClick={() => chat.changeSettings({ ...settings, proposeEdits: !settings.proposeEdits })}
-                    className="flex shrink-0 items-center gap-1 rounded px-1 text-xs aria-pressed:bg-brand/10 aria-pressed:text-brand"
+                    title="Review suggested changes before applying them"
+                    type="button"
                   >
-                    <PencilLine className="size-3.5" />
+                    <Glass kind="button" />
+                    <PencilLine aria-hidden="true" className="size-3.5!" />
                     Propose edits
                   </button>
                 )}
-                {selection && (
-                  <span className="truncate text-xs text-muted-foreground" title={selection}>
-                    {selection}
+                {selection ? (
+                  <span
+                    className="flex h-6 min-w-0 items-center gap-1 rounded-md bg-brand/8 px-1.5 text-foreground/80 text-xs dark:bg-brand/16"
+                    title={selection}
+                  >
+                    <SquareDashed aria-hidden="true" className="size-3.5! shrink-0 text-brand" />
+                    <span className="truncate">{selection}</span>
                   </span>
-                )}
-                {running ? (
-                  <Button
-                    type="button"
-                    aria-label="Stop"
-                    size="icon-sm"
-                    variant="outline"
-                    className="ms-auto rounded-full"
-                    onClick={chat.stop}
-                  >
-                    <Square />
-                  </Button>
-                ) : (
-                  <Button
-                    aria-label="Send"
-                    size="icon-sm"
-                    type="submit"
-                    className="ms-auto rounded-full bg-brand text-brand-foreground"
-                    disabled={!available || !chat.draft.trim()}
-                  >
-                    <ArrowUp />
-                  </Button>
-                )}
+                ) : null}
+                <div className="ms-auto flex shrink-0">
+                  {running ? (
+                    <Button
+                      aria-label="Stop"
+                      className="rounded-full"
+                      type="button"
+                      onClick={chat.stop}
+                      size="icon-sm"
+                      variant="outline"
+                    >
+                      <Square aria-hidden="true" className="size-3! fill-current" />
+                    </Button>
+                  ) : (
+                    <Button
+                      aria-label="Send"
+                      className={cn("rounded-full", BRAND_BUTTON)}
+                      disabled={!available || !chat.draft.trim()}
+                      size="icon-sm"
+                      type="submit"
+                    >
+                      <ArrowUp aria-hidden="true" />
+                    </Button>
+                  )}
+                </div>
               </InputGroupAddon>
             </InputGroup>
           </form>

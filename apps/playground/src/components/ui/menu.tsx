@@ -1,5 +1,6 @@
 "use client";
 
+import { PopupGlass, usePopupGlass } from "@/skins/popup";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { ChevronRightIcon } from "lucide-react";
 import type * as React from "react";
@@ -8,7 +9,13 @@ import { cn } from "@/lib/utils";
 export const MenuCreateHandle: typeof MenuPrimitive.createHandle =
   MenuPrimitive.createHandle;
 
-export const Menu: typeof MenuPrimitive.Root = MenuPrimitive.Root;
+export function Menu<Payload = unknown>(props: MenuPrimitive.Root.Props<Payload>) {
+  return (
+    <PopupGlass opening="grow">
+      <MenuPrimitive.Root {...props} />
+    </PopupGlass>
+  );
+}
 
 export const MenuPortal: typeof MenuPrimitive.Portal = MenuPrimitive.Portal;
 
@@ -17,12 +24,15 @@ export function MenuTrigger({
   children,
   ...props
 }: MenuPrimitive.Trigger.Props): React.ReactElement {
+  const glass = usePopupGlass();
   return (
     <MenuPrimitive.Trigger
+      data-glass-host={glass ? "" : undefined}
       className={className}
       data-slot="menu-trigger"
       {...props}
     >
+      {!props.render && glass?.anchor}
       {children}
     </MenuPrimitive.Trigger>
   );
@@ -46,6 +56,7 @@ export function MenuPopup({
   anchor?: MenuPrimitive.Positioner.Props["anchor"];
   portalProps?: MenuPrimitive.Portal.Props;
 }): React.ReactElement {
+  const glass = usePopupGlass();
   return (
     <MenuPortal {...portalProps}>
       <MenuPrimitive.Positioner
@@ -55,7 +66,7 @@ export function MenuPopup({
         className="z-50"
         data-slot="menu-positioner"
         side={side}
-        sideOffset={sideOffset}
+        sideOffset={glass ? 8 : sideOffset}
       >
         <MenuPrimitive.Popup
           className={cn(
@@ -63,9 +74,12 @@ export function MenuPopup({
             className,
           )}
           data-slot="menu-popup"
+          data-glass-popup={glass ? "grow" : undefined}
+          data-glass-skip={glass ? "" : undefined}
           {...props}
         >
-          <div className="max-h-(--available-height) w-full overflow-y-auto p-1">
+          {glass?.surface}
+          <div data-glass-list={glass ? "" : undefined} className="max-h-(--available-height) w-full overflow-y-auto p-1">
             {children}
           </div>
         </MenuPrimitive.Popup>

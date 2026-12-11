@@ -41,6 +41,10 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { useSkin } from "./skins/skin";
+import desktop from "./skins/golden-gate.webp";
+import { ThemeMenu } from "./skins/theme-menu";
+import { Glass } from "./skins/glass";
 import { useTheme } from "next-themes";
 import {
   useXlsxViewer,
@@ -185,71 +189,80 @@ const iconButtonClass =
 function TitleBar({ onOpenFile }: { onOpenFile: () => void }) {
   const { canDownload, canExport, displayFileName, download, exportCsv, exportXlsx, sheets } = useXlsxViewer();
   const { readOnly } = useSettings();
+  const skin = useSkin();
   const { resolvedTheme, setTheme } = useTheme();
   const isDark = resolvedTheme === "dark";
   const titleButton = "h-7 text-[13px] font-normal sm:h-7";
 
   return (
-    <header className="flex h-11 shrink-0 items-center gap-3 px-3">
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
-        <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-brand text-brand-foreground">
-          <FileSpreadsheet className="size-4" />
+    <>
+      {skin === "glass" && <img data-desktop="" src={desktop} alt="" draggable={false} />}
+      <header className="flex h-11 shrink-0 items-center gap-3 px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-brand text-brand-foreground">
+            <FileSpreadsheet className="size-4" />
+          </div>
+          <span className="truncate text-[13px] font-semibold">{sheets.length > 0 ? displayFileName : "Book1"}</span>
+          {readOnly ? (
+            <Badge className="rounded px-1.5 text-[10px]" variant="outline">
+              Read-only
+            </Badge>
+          ) : null}
+          <span className="hidden truncate text-xs text-muted-foreground md:inline">React XLSX Playground</span>
         </div>
-        <span className="truncate text-[13px] font-semibold">{sheets.length > 0 ? displayFileName : "Book1"}</span>
-        {readOnly ? (
-          <Badge className="rounded px-1.5 text-[10px]" variant="outline">
-            Read-only
-          </Badge>
-        ) : null}
-        <span className="hidden truncate text-xs text-muted-foreground md:inline">React XLSX Playground</span>
-      </div>
 
-      <div className="flex shrink-0 items-center gap-0.5">
-        <Button className={titleButton} onClick={onOpenFile} size="sm" variant="ghost">
-          <FolderOpen />
-          Open
-        </Button>
-        <Menu>
-          <MenuTrigger render={<Button className={titleButton} disabled={!canExport && !canDownload} size="sm" variant="ghost" />}>
-            <Download />
-            Download
-          </MenuTrigger>
-          <MenuPopup align="end" className="w-56">
-            <MenuItem disabled={!canExport} onClick={exportXlsx}>
-              Excel workbook (.xlsx)
-            </MenuItem>
-            <MenuItem disabled={!canExport} onClick={exportCsv}>
-              CSV, current sheet (.csv)
-            </MenuItem>
-            <MenuSeparator />
-            <MenuItem disabled={!canDownload} onClick={download}>
-              Original file
-            </MenuItem>
-          </MenuPopup>
-        </Menu>
-        <Button className={titleButton} render={<a href="/vanilla" />} size="sm" variant="ghost">
-          <Code />
-          Vanilla JS
-        </Button>
-        <RibbonDivider />
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
-                className="size-7 sm:size-7"
-                onClick={() => setTheme(isDark ? "light" : "dark")}
-                size="icon-sm"
-                variant="ghost"
-              />
-            }
-          >
-            {isDark ? <Sun /> : <Moon />}
-          </TooltipTrigger>
-          <TooltipPopup side="bottom">{isDark ? "Light mode" : "Dark mode"}</TooltipPopup>
-        </Tooltip>
-      </div>
-    </header>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button glass="action" aria-label="Open" title="Open" className={titleButton} onClick={onOpenFile} size="sm" variant="ghost">
+            <FolderOpen />
+            Open
+          </Button>
+          <Menu>
+            <MenuTrigger render={<Button glass="action" aria-label="Download" title="Download" className={titleButton} disabled={!canExport && !canDownload} size="sm" variant="ghost" />}>
+              <Download />
+              Download
+            </MenuTrigger>
+            <MenuPopup align="end" className="w-56">
+              <MenuItem disabled={!canExport} onClick={exportXlsx}>
+                Excel workbook (.xlsx)
+              </MenuItem>
+              <MenuItem disabled={!canExport} onClick={exportCsv}>
+                CSV, current sheet (.csv)
+              </MenuItem>
+              <MenuSeparator />
+              <MenuItem disabled={!canDownload} onClick={download}>
+                Original file
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+          <Button glass="action" title="Vanilla JS" aria-label="Vanilla JS" className={titleButton} render={<a href="/vanilla" />} size="sm" variant="ghost">
+            <Code />
+            Vanilla JS
+          </Button>
+          {skin === "default" && (
+            <>
+              <RibbonDivider />
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+                      className="size-7 sm:size-7"
+                      onClick={() => setTheme(isDark ? "light" : "dark")}
+                      size="icon-sm"
+                      variant="ghost"
+                    />
+                  }
+                >
+                  {isDark ? <Sun /> : <Moon />}
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">{isDark ? "Light mode" : "Dark mode"}</TooltipPopup>
+              </Tooltip>
+            </>
+          )}
+          <ThemeMenu />
+        </div>
+      </header>
+    </>
   );
 }
 
@@ -800,6 +813,7 @@ function Ribbon({
   onOpenFile: () => void;
 }) {
   const settings = useSettings();
+  const skin = useSkin();
   const [tab, setTab] = React.useState<RibbonTab>("Home");
   const panelClass = "flex items-center";
 
@@ -810,13 +824,16 @@ function Ribbon({
           <TabsList
             className="h-8 gap-0.5 p-0 *:data-[slot=tab-indicator]:bg-brand *:data-[slot=tabs-tab]:hover:bg-black/5 dark:*:data-[slot=tabs-tab]:hover:bg-white/5"
             variant="underline"
+            data-glass-host={skin === "glass" ? "" : undefined}
           >
+            <Glass kind="tabs" value={tab} />
             {RIBBON_TABS.map((name) => (
               <TabsTab
                 className="h-7 grow-0 rounded-sm px-2.5 text-[13px] font-normal text-foreground/75 hover:text-foreground data-active:font-semibold data-active:text-brand"
                 key={name}
                 value={name}
               >
+                {skin === "glass" && name === tab && <span aria-hidden="true" data-glass-highlight="" />}
                 {name}
               </TabsTab>
             ))}
@@ -828,6 +845,7 @@ function Ribbon({
         </div>
       </div>
       <div className="mt-1 flex h-11 items-center overflow-x-auto rounded-lg border bg-background px-2 shadow-xs/5 [scrollbar-width:none]">
+        <Glass kind="tools" />
         <TabsPanel className={panelClass} value="Home">
           <HomeRibbon />
         </TabsPanel>
@@ -1089,6 +1107,7 @@ function StatusBar() {
           <Minus className="size-3" />
         </button>
         <Slider
+          data-zoom-slider=""
           aria-label="Zoom"
           className="w-24 **:data-[slot=slider-control]:min-w-0 **:data-[slot=slider-indicator]:bg-foreground/40 **:data-[slot=slider-thumb]:size-3 sm:**:data-[slot=slider-thumb]:size-3"
           disabled={!hasWorkbook}
@@ -1312,7 +1331,7 @@ export function App() {
               onOpenFile={openFilePicker}
             />
             <FormulaBar />
-            <div className="relative flex min-h-0 flex-1">
+            <main className="relative flex min-h-0 flex-1">
               <PivotPlaygroundLayout>
                 <XlsxViewer
                   allowResizeInReadOnly={settings.allowResizeInReadOnly}
@@ -1354,7 +1373,7 @@ export function App() {
                 />
               </PivotPlaygroundLayout>
               {chat.open && <AgentPanel chat={chat} available={!!controller.activeSheet && !controller.isLoading} selection={controller.selectedRangeAddress} readOnly={controller.readOnly} />}
-            </div>
+            </main>
             <SheetTabs />
             <StatusBar />
           </PivotPlaygroundProvider>

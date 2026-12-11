@@ -1,3 +1,4 @@
+import { AgentSymbol } from "@/skins/agent-symbol";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -18,6 +19,7 @@ export const AgentToggle = React.memo(function AgentToggle({
 }): React.ReactElement {
   return (
     <Button
+      glass="agent"
       aria-expanded={open}
       className={cn(
         "ms-1 h-7 gap-1.5 rounded-md px-2 font-normal text-[13px] sm:h-7",
@@ -27,7 +29,7 @@ export const AgentToggle = React.memo(function AgentToggle({
       size="sm"
       variant="ghost"
     >
-      <img alt="" className="-mx-0.5 size-5 shrink-0 object-contain" src={clippyImage} />
+      <AgentSymbol><img alt="" className="-mx-0.5 size-5 shrink-0 object-contain" src={clippyImage} /></AgentSymbol>
       {open ? "Close agent" : "Open agent"}
       {running && !open ? (
         <span
