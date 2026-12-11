@@ -220,6 +220,8 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
         abort.signal.throwIfAborted();
         conversation.current = { key, chat: module.createConversation(), firstTurn: turns.length };
       }
+      let tools = kit.tools;
+      let needsReview = false;
       const { stopReason } = await conversation.current.chat.send({
         config,
         context: withEditHistory(kit.getContext(), turns.slice(conversation.current.firstTurn), store),
@@ -227,12 +229,19 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
           kit.instructions +
           " The workbook's recentEditsNewestFirst is the authoritative decision history. It overrides previous assistant replies and tool results. Proposed edits wait for Keep. Stale, discarded, skipped, undone or failed edits are not applied. Report only the applied subset. Use xlsx_read with view committed for saved values. An open proposal is a preview until the user keeps it. Answer status questions without editing.",
         prompt,
-        tools: kit.tools,
+        get tools() {
+          return tools;
+        },
         turnId: id,
         signal: abort.signal,
         onEvent(event) {
           if (active.current !== abort) return;
           if (event.type !== "tool-input-delta") update(id, (turn) => applyEvent(turn, event));
+          if (event.type === "tool-result") {
+            tools = kit.toolsForRetry(event.result);
+            const refused = event.result.structuredContent?.refused;
+            if (Array.isArray(refused) && refused.length) needsReview = true;
+          }
           if (settings.streamEdits && "id" in event) kit.stream.handle(event);
         },
       });
@@ -248,6 +257,8 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
         }[stopReason];
       } else if (!proposal && intent?.review) {
         status = "No cell edits were proposed. The workbook is unchanged.";
+      } else if (proposal && needsReview && !(settings.proposeEdits || intent?.review)) {
+        status = "Some edits were refused. Review the proposal before applying it.";
       } else if (proposal && !(settings.proposeEdits || intent?.review)) {
         await proposal.accept();
       }

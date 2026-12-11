@@ -197,7 +197,12 @@ export function editDefinition(names: readonly XlsxOpName[]) {
     properties: {
       ops: {
         type: "array",
-        items: { type: "object", additionalProperties: false, required: ["op", "sheet"], properties },
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["op", "sheet", ...(names.length === 1 ? fieldsFor(names[0]).required : [])],
+          properties,
+        },
       },
     },
   };

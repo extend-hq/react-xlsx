@@ -651,3 +651,24 @@ test("a new turn cannot read an obsolete or unrelated proposal as current", asyn
   assert.equal(read.view, "committed");
   assert.equal(read.cells[0].value, "New");
 });
+
+test("a harness can request a focused retry schema without changing permissions or the full tool list", async (t) => {
+  const { store } = fixture();
+  t.after(() => store.dispose());
+  const a = createXlsxAgent(store, { operations: ["createChart", "setValue"] });
+  const full = a.tools.find((tool) => tool.name === "xlsx_edit")!;
+  const failed = await a.callTool("xlsx_edit", {
+    ops: [{ op: "createChart", sheet, name: "Trend", range: "A1:B4" }],
+  });
+  const retry = a.toolsForRetry(failed).find((tool) => tool.name === "xlsx_edit")!;
+  const schema = retry.inputSchema.properties!.ops.items!;
+  assert.deepEqual(schema.properties!.op.enum, ["createChart"]);
+  assert(schema.required!.includes("destination") && schema.required!.includes("chartType"));
+  assert(!schema.properties!.value);
+  const result = await retry.execute({ ops: [modelOp(createChart)] });
+  assert.equal(result.structuredContent?.applied, 1);
+  assert.equal(a.toolsForRetry(result), a.tools);
+  assert(full.inputSchema.properties!.ops.items!.properties!.value);
+  const disabled = await a.callTool("xlsx_edit", { ops: [{ op: "deleteSheet", sheet }] });
+  assert.equal(a.toolsForRetry(disabled), a.tools);
+});
