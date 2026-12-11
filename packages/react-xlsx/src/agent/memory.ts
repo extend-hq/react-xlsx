@@ -1,3 +1,4 @@
+import { inspectWorkbook } from "./inspect.ts";
 import type { CellChange } from "../cell-package";
 import type { Workbook } from "../duke-sheets/generated/duke_sheets_wasm.js";
 import type { XlsxCellAddress, XlsxCellEdit } from "../types";
@@ -21,12 +22,19 @@ export interface XlsxMemoryStore extends XlsxWorkbookStore {
   dispose(): void;
 }
 
-type Entry = { snapshot: Uint8Array; turnId?: string; sheet: string; changes: CellChange[] };
+type Entry = {
+  base?: Uint8Array;
+  snapshot: Uint8Array;
+  turnId?: string;
+  sheet: string;
+  changes: CellChange[];
+};
 
 export function createXlsxMemoryStore(
   initial: Workbook,
   options: XlsxMemoryOptions = {},
-  serialize?: (current: Workbook, changes: CellChange[]) => Uint8Array
+  serialize?: (current: Workbook, changes: CellChange[], base?: Uint8Array) => Uint8Array,
+  execute?: typeof import("./package/index").applyWorkbookCommands
 ): XlsxMemoryStore {
   const runtime = initial.constructor as typeof Workbook;
   let workbook = initial;
@@ -36,6 +44,7 @@ export function createXlsxMemoryStore(
   const readOnly = Boolean(options.readOnly);
   let revision = 0;
   let changes: CellChange[] = [];
+  let base: Uint8Array | undefined;
   let disposed = false;
   const history: Entry[] = [];
   const future: Entry[] = [];
@@ -81,11 +90,23 @@ export function createXlsxMemoryStore(
     if (readOnly || !entry) return;
     const snapshot = workbook.exportSnapshot();
     const restored = runtime.fromSnapshot(entry.snapshot);
-    to.push({ ...entry, snapshot, changes });
+    to.push({ ...entry, sheet: activeSheet, snapshot, changes, base });
+    base = entry.base;
     changes = entry.changes;
     from.pop();
     activeSheet = entry.sheet;
     replace(restored);
+  }
+  function record(snapshot: Uint8Array, turnId?: string) {
+    if (!turnId || turnId !== history.at(-1)?.turnId || future.length) {
+      history.push({ snapshot, base, changes, sheet: activeSheet, turnId });
+      let size = history.reduce((sum, e) => sum + e.snapshot.byteLength + (e.base?.byteLength ?? 0), 0);
+      while (history.length > 1 && (history.length > 32 || size > 64 * 1024 * 1024)) {
+        const first = history.shift()!;
+        size -= first.snapshot.byteLength + (first.base?.byteLength ?? 0);
+      }
+    }
+    future.length = 0;
   }
   function apply(name: string, edits: readonly XlsxCellEdit[], turnId?: string) {
     const index = indexOf(name);
@@ -115,15 +136,7 @@ export function createXlsxMemoryStore(
       next.free();
       throw error;
     }
-    const last = history.at(-1);
-    if (!turnId || turnId !== last?.turnId || last.sheet !== name || future.length) {
-      history.push({ snapshot, turnId, sheet: name, changes });
-      let size = history.reduce((sum, entry) => sum + entry.snapshot.byteLength, 0);
-      while (history.length > 1 && (history.length > 32 || size > 64 * 1024 * 1024)) {
-        size -= history.shift()!.snapshot.byteLength;
-      }
-    }
-    future.length = 0;
+    record(snapshot, turnId);
     const byTarget = new Map<string, CellChange>();
     for (const change of [
       ...changes,
@@ -161,6 +174,32 @@ export function createXlsxMemoryStore(
       emit();
     },
     inspectCell,
+    inspect(sheet, range) {
+      check();
+      return inspectWorkbook(workbook, sheet, range);
+    },
+    applyOperations: execute
+      ? (ops, id, signal) => {
+          check();
+          signal?.throwIfAborted();
+          if (readOnly) throw new Error("Read-only workbook.");
+          const bytes = execute(
+            runtime,
+            serialize ? serialize(workbook, changes, base) : workbook.saveXlsxBytes(),
+            ops,
+            options.locale
+          );
+          const next = runtime.fromBytes(bytes);
+          record(workbook.exportSnapshot(), id);
+          base = bytes;
+          changes = [];
+          for (const op of ops)
+            if (op.kind === "xlsx_sheet" && op.action === "rename" && op.sheet === activeSheet)
+              activeSheet = op.newName!;
+          if (!next.sheetNames.includes(activeSheet)) activeSheet = next.sheetNames[0];
+          replace(next);
+        }
+      : undefined,
     readCell: async (name, cell) => inspectCell(name, cell),
     apply,
     undo: () => restore(history, future),
@@ -172,13 +211,14 @@ export function createXlsxMemoryStore(
     },
     async getXlsxBytes() {
       check();
-      return serialize ? serialize(workbook, changes) : workbook.saveXlsxBytes();
+      return serialize ? serialize(workbook, changes, base) : workbook.saveXlsxBytes();
     },
     dispose() {
       if (disposed) return;
       disposed = true;
       changes = [];
       serialize = undefined;
+      base = undefined;
       listeners.clear();
       history.length = future.length = 0;
       workbook.free();

@@ -3,3 +3,4 @@ export { XlsxFileSizeLimitExceededError, formatBinaryBytes } from "./errors";
 export { canUseConfiguredWasmSourceInWorker, getConfiguredWorkerWasmSource, getSheetsWasmModule } from "./wasm";
 export type { WorkerWasmSource } from "./wasm";
 export { saveWorkbookEdits } from "./workbook-export";
+export {applyWorkbookCommands} from "./agent/package/index";

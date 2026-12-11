@@ -98,13 +98,14 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
     if (open && preview?.status === "open") {
       for (const index of preview.selected) {
         const edit = preview.edits[index].operation;
+        if (!("cell" in edit) || (edit.sheet && edit.sheet !== review?.sheet)) continue;
         const key = edit.cell.row + ":" + edit.cell.col;
         if (edit.kind === "fill") cells.set(key, "#" + edit.color);
         else if (!cells.has(key)) cells.set(key, "rgba(16, 150, 100, 0.18)");
       }
     }
     return cells;
-  }, [open, preview]);
+  }, [open, preview, review]);
   const [running, setRunning] = React.useState(false);
   const [error, setError] = React.useState("");
   const active = React.useRef<AbortController | null>(null);
@@ -128,7 +129,7 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
       active.current?.abort();
       active.current = null;
     };
-  }, [reset, source, controller.workbook]);
+  }, [reset, source, controller.workbookIdentity]);
   React.useLayoutEffect(() => {
     if (controller.readOnly) active.current?.abort();
   }, [controller.readOnly]);
@@ -163,8 +164,9 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
       onProposal(proposal) {
         update(id, (turn) => ({ ...turn, proposal, revision }));
         if (settings.followEdits && proposal.edits.length) {
-          const cell = proposal.edits[0].cell;
-          store.reveal?.(proposal.sheet, { start: cell, end: cell });
+          const first = proposal.edits[0];
+          if ("cell" in first && first.sheet === proposal.sheet)
+            store.reveal?.(proposal.sheet, { start: first.cell, end: first.cell });
         }
       },
     });
@@ -206,7 +208,7 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
       } else if (!proposal && intent?.review) {
         status = "No cell edits were proposed. The workbook is unchanged.";
       } else if (proposal && !(settings.proposeEdits || intent?.review)) {
-        proposal.accept();
+        await proposal.accept();
       }
       update(id, (turn) => ({ ...turn, status, proposal: stopReason === "done" ? proposal : undefined }));
     } catch (cause) {

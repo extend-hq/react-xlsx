@@ -1,9 +1,9 @@
-import type { XlsxCellEdit } from "../types";
+import { describeCommand, type XlsxAgentOperation } from "./commands.ts";
 import { cellAddressToA1 } from "../range-reference.ts";
 import type { XlsxWorkbookStore } from "./store.ts";
 
 export interface XlsxProposalEdit {
-  operation: XlsxCellEdit;
+  operation: XlsxAgentOperation;
   label: string;
   before?: string;
   after: string;
@@ -19,11 +19,11 @@ export interface XlsxProposalSnapshot {
 export interface XlsxProposal {
   readonly sheet: string;
   readonly status: XlsxProposalSnapshot["status"];
-  readonly edits: readonly XlsxCellEdit[];
+  readonly edits: readonly XlsxAgentOperation[];
   getSnapshot(): XlsxProposalSnapshot;
   setSelected(index: number, selected: boolean): void;
   subscribe(listener: () => void): () => void;
-  accept(options?: { only?: readonly number[] }): void;
+  accept(options?: { only?: readonly number[] }): void | Promise<void>;
   discard(): void;
 }
 
@@ -34,7 +34,7 @@ function formula(text: string) {
 export function createProposal(
   sheet: string,
   store: XlsxWorkbookStore,
-  apply: (edits: XlsxCellEdit[]) => void,
+  apply: (edits: XlsxAgentOperation[]) => void | Promise<void>,
   close: () => void
 ) {
   let snapshot: XlsxProposalSnapshot = { status: "open", edits: [], selected: [], acceptedIndices: [] };
@@ -49,21 +49,38 @@ export function createProposal(
     if (next.status !== "open") close();
     for (const listener of listeners) listener();
   }
+  let applying = false;
   function ensureOpen() {
+    if (applying) throw new Error("Changes are being applied.");
     if (snapshot.status !== "open") throw new Error("This proposal has closed.");
   }
   function validate(index: number) {
     if (!Number.isInteger(index) || !snapshot.edits[index]) throw new Error("Invalid edit index.");
   }
-  function key(edit: XlsxCellEdit) {
-    return cellAddressToA1(edit.cell) + (edit.kind === "formula" ? "value" : edit.kind);
+  function key(edit: XlsxAgentOperation) {
+    return "cell" in edit
+      ? JSON.stringify([edit.sheet ?? sheet, cellAddressToA1(edit.cell)]) +
+          (edit.kind === "formula" ? "value" : edit.kind)
+      : "";
   }
-  function add(batch: XlsxCellEdit[]) {
+  function add(batch: XlsxAgentOperation[]) {
     ensureOpen();
     const edits = [...snapshot.edits];
     const selected = [...snapshot.selected];
-    const indices = new Map(edits.map(({ operation }, i) => [key(operation), i]));
+    const indices = new Map<string, number>();
+    edits.forEach(({ operation }, i) => {
+      if ("cell" in operation) indices.set(key(operation), i);
+      else indices.clear();
+    });
     for (const operation of batch) {
+      if (!("cell" in operation)) {
+        if (edits.length >= 1024 || edits.filter((e) => !("cell" in e.operation)).length >= 64)
+          throw new Error("Proposal is too large.");
+        indices.clear();
+        selected.push(edits.length);
+        edits.push(Object.freeze({ operation, ...describeCommand(operation) }));
+        continue;
+      }
       const { cell, kind } = operation;
       const index = indices.get(key(operation)) ?? edits.length;
       if (index >= 1024) throw new Error("A proposal can contain up to 1024 cell edits.");
@@ -71,7 +88,11 @@ export function createProposal(
         selected.push(index);
         indices.set(key(operation), index);
       }
-      const original = store.inspectCell?.(sheet, cell);
+      const target = operation.sheet ?? sheet;
+      const original =
+        store.getState().sheets.some((s) => s.name === target) && !edits.some((e) => !("cell" in e.operation))
+          ? store.inspectCell?.(target, cell)
+          : undefined;
       const before = !original
         ? undefined
         : kind === "fill"
@@ -86,7 +107,7 @@ export function createProposal(
       Object.freeze(cell);
       edits[index] = Object.freeze({
         operation: Object.freeze(operation),
-        label: cellAddressToA1(cell),
+        label: (target === sheet ? "" : target + "!") + cellAddressToA1(cell),
         before,
         after,
       });
@@ -120,11 +141,18 @@ export function createProposal(
       const acceptedIndices = [...new Set(only)].sort((a, b) => a - b);
       if (!acceptedIndices.length) throw new Error("Select at least one edit.");
       acceptedIndices.forEach(validate);
-      apply(acceptedIndices.map((i) => snapshot.edits[i].operation));
-      update({ ...snapshot, status: "accepted", acceptedIndices });
+      const finish = () => update({ ...snapshot, status: "accepted", acceptedIndices });
+      const result = apply(acceptedIndices.map((i) => snapshot.edits[i].operation));
+      if (result) {
+        applying = true;
+        return result.then(finish).finally(() => {
+          applying = false;
+        });
+      }
+      finish();
     },
     discard() {
-      if (snapshot.status === "open") update({ ...snapshot, status: "discarded" });
+      if (!applying && snapshot.status === "open") update({ ...snapshot, status: "discarded" });
     },
   };
   return { proposal, add };

@@ -1,3 +1,5 @@
+import type { XlsxAgentOperation } from "./commands.ts";
+import { inspectWorkbook } from "./inspect.ts";
 import type { XlsxCellAddress, XlsxCellEdit, XlsxCellRange, XlsxViewerController } from "../types";
 import { cellAddressToA1 } from "../range-reference.ts";
 
@@ -36,6 +38,12 @@ export interface XlsxWorkbookStore {
   getState(): XlsxWorkbookState;
   readCell(sheet: string, cell: XlsxCellAddress): Promise<XlsxCellInfo>;
   inspectCell?(sheet: string, cell: XlsxCellAddress): XlsxCellInfo;
+  inspect?(sheet: string, range?: string): Record<string, unknown>;
+  applyOperations?(
+    operations: readonly XlsxAgentOperation[],
+    turnId?: string,
+    signal?: AbortSignal
+  ): void | Promise<void>;
   apply(sheet: string, edits: readonly XlsxCellEdit[], turnId?: string): void;
   reveal?(sheet: string, range: XlsxCellRange): void;
   undo?(): void;
@@ -92,7 +100,7 @@ export function getXlsxEditorStore(current: () => XlsxViewerController): XlsxWor
         }));
       }
       return {
-        identity: c.workbook ?? c.file ?? c.src,
+        identity: c.workbookIdentity ?? c.workbook ?? c.file ?? c.src,
         revision: c.revision,
         activeSheet: c.activeTab?.kind === "sheet" && !c.isLoading ? c.activeSheet?.name ?? null : null,
         selection: c.selectedRangeAddress,
@@ -110,6 +118,14 @@ export function getXlsxEditorStore(current: () => XlsxViewerController): XlsxWor
         return { value: result.displayValue, formula: result.formula };
       }
       return inspectCell(name, cell);
+    },
+    inspect(sheet, range) {
+      const book = current().workbook;
+      if (!book) throw new Error("Workbook unavailable.");
+      return inspectWorkbook(book, sheet, range);
+    },
+    applyOperations(operations, id, signal) {
+      return current().applyWorkbookOperations(operations, id, signal);
     },
     apply(sheet, edits, turnId) {
       current().applyCellEdits(sheet, edits, turnId);

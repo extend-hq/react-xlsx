@@ -31,7 +31,7 @@ function writeXml(archive: Archive, path: string, document: Document) {
   archive[path] = strToU8(serializeWorkbookXml(document).replace(/\r/g, "&#13;"));
 }
 
-function addStyleTable(archive: Archive) {
+export function addStyleTable(archive: Archive) {
   const relPath = "xl/_rels/workbook.xml.rels";
   const rels = parseWorkbookXml(strFromU8(archive[relPath]));
   const links = children(rels.documentElement, "Relationship");
@@ -152,7 +152,7 @@ function encodeString(value: string) {
     );
 }
 
-function writeContent(sheet: Worksheet, element: Element, { row, col }: XlsxCellAddress, cacheOnly = false) {
+export function writeContent(sheet: Worksheet, element: Element, { row, col }: XlsxCellAddress, cacheOnly = false) {
   const formula = sheet.getFormulaAt(row, col);
   const value = sheet.getCellAt(row, col);
   try {
@@ -197,7 +197,7 @@ function writeContent(sheet: Worksheet, element: Element, { row, col }: XlsxCell
   }
 }
 
-function affectedFormulas(workbook: Workbook, changes: readonly CellChange[]) {
+export function affectedFormulas(workbook: Workbook, changes: readonly CellChange[]) {
   const affected = new Map<number, Set<string>>();
   const names = workbook.sheetNames;
   const indices = new Map(names.map((name, index) => [name.toLowerCase(), index]));

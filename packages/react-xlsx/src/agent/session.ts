@@ -1,3 +1,4 @@
+import { parseCommand, type XlsxAgentOperation, type XlsxWorkbookCommand } from "./commands.ts";
 import type { XlsxCellEdit } from "../types";
 import { cellAddressToA1, parseXlsxRange } from "../range-reference.ts";
 import { createProposal, type XlsxProposal } from "./proposal.ts";
@@ -28,6 +29,7 @@ export interface XlsxAgentOptions {
   readOnly?: boolean;
   onProposal?: (proposal: XlsxProposal) => void;
   edits?: "apply" | "propose" | "off";
+  allowCommand?: (command: XlsxWorkbookCommand) => boolean;
   allowEdit?: (sheet: string, edit: XlsxCellEdit) => boolean;
   signal?: AbortSignal;
   turnId?: string;
@@ -61,6 +63,7 @@ function parseEdits(input: unknown): XlsxCellEdit[] {
 export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOptions = {}) {
   const initial = store.getState();
   let pending: ReturnType<typeof createProposal> | undefined;
+  let boundSheet = initial.activeSheet;
   const mode = initial.readOnly || options.readOnly ? "off" : options.edits ?? "apply";
 
   function state() {
@@ -71,12 +74,7 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
   }
   function writable(sheet: string, checkRevision = true) {
     const current = state();
-    if (
-      mode === "off" ||
-      current.readOnly ||
-      sheet !== initial.activeSheet ||
-      sheet !== current.activeSheet
-    ) {
+    if (mode === "off" || current.readOnly || sheet !== boundSheet || sheet !== current.activeSheet) {
       throw new Error("The target worksheet is no longer editable in this turn.");
     }
     if (checkRevision && mode === "propose" && current.revision !== initial.revision)
@@ -85,7 +83,7 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
   async function scan(args: XlsxReadOptions, query = ""): Promise<XlsxReadResult> {
     const current = state();
     const parsed = args.range === undefined ? undefined : parseXlsxRange(String(args.range));
-    const name = args.sheet ?? parsed?.sheetName ?? initial.activeSheet;
+    const name = args.sheet ?? parsed?.sheetName ?? boundSheet;
     const sheet = current.sheets.find((s) => s.name === name);
     if (!sheet) throw new Error("Unknown worksheet.");
 
@@ -130,47 +128,101 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
     };
   }
 
-  function edit(sheet: string, input: readonly XlsxEditInput[], turnId = options.turnId) {
-    const edits = parseEdits(input);
-    function check(batch: XlsxCellEdit[]) {
-      writable(sheet);
-      const { allowEdit } = options;
-      if (allowEdit && batch.some((edit) => !allowEdit(sheet, edit)))
-        throw new Error("The edit falls outside the requested action.");
-    }
-    check(edits);
-    if (mode === "apply") store.apply(sheet, edits, turnId);
-    else {
-      const entry =
-        pending ??
-        createProposal(
-          sheet,
-          store,
-          (batch) => {
-            check(batch);
-            store.apply(sheet, batch, turnId);
-          },
-          () => {
-            pending = undefined;
-          }
-        );
-      entry.add(edits);
-      if (!pending) {
-        pending = entry;
-        options.onProposal?.(entry.proposal);
+  const supportsCommands = !!store.applyOperations && !options.allowEdit;
+  function submit(operations: XlsxAgentOperation[], sheet: string, turnId = options.turnId) {
+    const active = boundSheet ?? "";
+    function check(batch: XlsxAgentOperation[]) {
+      writable(active);
+      for (const op of batch) {
+        if ("cell" in op) {
+          if (
+            (op.sheet && op.sheet !== active && !supportsCommands) ||
+            (options.allowEdit && !options.allowEdit(active, op))
+          )
+            throw new Error("The edit falls outside the requested action.");
+        } else if (!supportsCommands || (options.allowCommand && !options.allowCommand(op)))
+          throw new Error("Workbook command is not permitted.");
       }
     }
-    return {
+    function apply(batch: XlsxAgentOperation[]) {
+      check(batch);
+      if (batch.every((op) => "cell" in op && (!op.sheet || op.sheet === active)))
+        return store.apply(active, batch as XlsxCellEdit[], turnId);
+      const result = store.applyOperations!(batch, turnId, options.signal);
+      const update = () => {
+        if (batch.some((op) => op.kind === "xlsx_sheet" && op.sheet === active))
+          boundSheet = store.getState().activeSheet;
+      };
+      if (result) return result.then(update);
+      update();
+    }
+    const response = {
       status: mode === "apply" ? "applied" : "proposed",
-      count: edits.length,
-      applied: mode === "apply" ? edits.length : 0,
+      count: operations.length,
+      applied: mode === "apply" ? operations.length : 0,
       sheet,
       ...(mode === "propose" ? { message: "Staged only. No edits have been applied to the workbook." } : {}),
     };
+    if (mode === "apply") {
+      const result = apply(operations);
+      return result ? result.then(() => response) : response;
+    }
+    check(operations);
+    const entry =
+      pending ??
+      createProposal(active, store, apply, () => {
+        pending = undefined;
+      });
+    const previous = pending?.proposal.edits.at(-1);
+    const op = operations[0];
+    if (
+      previous &&
+      !("cell" in previous) &&
+      !("cell" in op) &&
+      op.kind === previous.kind &&
+      op.action === previous.action &&
+      op.sheet === previous.sheet
+    ) {
+      const same =
+        Object.keys(op).length === Object.keys(previous).length &&
+        Object.entries(op).every(([k, v]) => JSON.stringify(v) === JSON.stringify(Reflect.get(previous, k)));
+      if (same)
+        return {
+          ...response,
+          count: 0,
+          message: "Already staged. Stop calling this command and wait for user review.",
+        };
+    }
+    entry.add(operations);
+    if (!pending) {
+      pending = entry;
+      options.onProposal?.(entry.proposal);
+    }
+    return response;
   }
-
+  function edit(sheet: string, input: readonly XlsxEditInput[], turnId = options.turnId) {
+    if (!sheet) throw new Error("Missing worksheet.");
+    return submit(
+      parseEdits(input).map((op) => ({ ...op, sheet })),
+      sheet,
+      turnId
+    );
+  }
+  function command(input: XlsxWorkbookCommand, turnId = options.turnId) {
+    const { kind, ...args } = input;
+    const op = parseCommand(kind, args);
+    return submit([op], op.sheet, turnId);
+  }
   return {
     mode,
+    supportsCommands,
+    command,
+    inspect: store.inspect
+      ? (sheet?: string, range?: string) => {
+          const current = state();
+          return store.inspect!(sheet ?? current.activeSheet ?? "", range);
+        }
+      : undefined,
     assertCurrent: state,
     read: (args: XlsxReadOptions = {}) => scan(args),
     find(args: XlsxReadOptions & { query: string }) {
@@ -181,7 +233,7 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
     getContext() {
       const current = state();
       return JSON.stringify({
-        activeSheet: initial.activeSheet,
+        activeSheet: boundSheet,
         selection: initial.selection,
         selections: initial.selections,
         sheets: current.sheets.map((s) => ({
@@ -202,14 +254,16 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
     undo:
       store.undo &&
       (() => {
-        writable(initial.activeSheet ?? "", false);
+        writable(boundSheet ?? "", false);
         store.undo!();
+        boundSheet = store.getState().activeSheet;
       }),
     redo:
       store.redo &&
       (() => {
-        writable(initial.activeSheet ?? "", false);
+        writable(boundSheet ?? "", false);
         store.redo!();
+        boundSheet = store.getState().activeSheet;
       }),
     reveal:
       store.reveal &&
@@ -218,7 +272,7 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
         const sheet = state().activeSheet;
         if (
           !sheet ||
-          sheet !== initial.activeSheet ||
+          sheet !== boundSheet ||
           !parsed ||
           parsed.kind !== "cells" ||
           (parsed.sheetName && parsed.sheetName !== sheet)

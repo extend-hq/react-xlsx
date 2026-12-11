@@ -1,3 +1,5 @@
+import type { XlsxAgentOperation } from "./agent/commands";
+import { applyWorkbookCommands } from "./agent/package";
 import type { CellChange } from "./cell-package";
 import { addSelectionRange, bandIndices, clipboardBands, resolveFreezePanesCell } from "./selection-ranges";
 import { applyReadOnlyLayout, changedVisibilityRanges, nextVisibleIndex, type ReadOnlySheetLayout } from "./read-only-layout";
@@ -99,6 +101,9 @@ type IdleDeadline = {
 };
 
 type SnapshotHistoryEntry = {
+  turnId?: string;
+  packageBase?: Uint8Array;
+  checkpoint?: boolean;
   kind: "snapshot";
   activeCell: XlsxCellAddress | null;
   activeSheetIndex: number;
@@ -197,8 +202,10 @@ type HistoryEntry = (SnapshotHistoryEntry | CellEditHistoryEntry | RangeEditHist
 type HistoryStack = HistoryEntry[] & { archived?: Map<string, CellChange> | null };
 
 function exportChanges(stack: HistoryStack) {
-  if (stack.archived === null || stack.some(entry => !entry.changes)) return undefined;
-  return [...(stack.archived?.values() ?? []), ...stack.flatMap(entry => entry.changes!)];
+  const start = stack.map(entry => entry.kind === "snapshot" && entry.checkpoint).lastIndexOf(true);
+  const recent = stack.slice(start + 1);
+  if ((start < 0 && stack.archived === null) || recent.some(entry => !entry.changes)) return undefined;
+  return [...(start < 0 ? stack.archived?.values() ?? [] : []), ...recent.flatMap(entry => entry.changes!)];
 }
 
 type ClipboardMatrixCell = {
@@ -1146,7 +1153,8 @@ function pushHistoryEntry(stack: HistoryStack, entry: HistoryEntry) {
   stack.push(entry);
   if (stack.length > HISTORY_LIMIT) {
     const oldest = stack.shift()!;
-    if (!oldest.changes) stack.archived = null;
+    if (oldest.kind === "snapshot" && oldest.checkpoint) stack.archived = undefined;
+    else if (!oldest.changes) stack.archived = null;
     else if (stack.archived !== null) {
       stack.archived ??= new Map();
       for (const change of oldest.changes) {
@@ -1367,6 +1375,8 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
   const [selectedChartId, setSelectedChartId] = React.useState<string | null>(null);
   const [selectedChartElement, setSelectedChartElement] = React.useState<XlsxChartElementSelection | null>(null);
   const [selectedImageId, setSelectedImageId] = React.useState<string | null>(null);
+  const workbookIdentity = React.useMemo(() => ({}), [file, src]);
+  const packageBase = React.useRef<Uint8Array | undefined>(undefined);
   const [revision, setRevision] = React.useState(0);
   const revisionListeners = React.useRef(new Set<() => void>());
   const subscribeToRevision = React.useCallback((listener: () => void) => {
@@ -1590,6 +1600,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
 
   React.useEffect(() => {
     loadGenerationRef.current += 1;
+    packageBase.current = undefined;
     setReadOnlyLayouts({});
     if (!file && !src) {
       disposeWorkerClient();
@@ -2515,15 +2526,15 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
   const canLoadDeferred = !isLoading && isLoadDeferred;
   const lastEntry = undoStackRef.current.at(-1);
   const nextEntry = redoStackRef.current.at(-1);
-  const redoTurnId = nextEntry?.kind === "range-edit" ? nextEntry.turnId : undefined;
-  const undoTurnId = lastEntry?.kind === "range-edit" ? lastEntry.turnId : undefined;
+  const redoTurnId = nextEntry?.kind === "range-edit" || nextEntry?.kind === "snapshot" ? nextEntry.turnId : undefined;
+  const undoTurnId = lastEntry?.kind === "range-edit" || lastEntry?.kind === "snapshot" ? lastEntry.turnId : undefined;
   const canUndo = !readOnly && undoStackRef.current.length > 0;
   const canRedo = !readOnly && redoStackRef.current.length > 0;
 
   const renderChartAsync = React.useCallback<NonNullable<XlsxViewerController["renderChartAsync"]>>((...args) => getWorkerClient().renderChart(...args), [getWorkerClient]);
 
   const createSavedWorkbookBytes = React.useCallback((targetWorkbook: Workbook) => {
-    return getWorkerClient().exportWorkbook(targetWorkbook.exportSnapshot(), imageAssetsRef.current, sheetOriginsRef.current, exportChanges(undoStackRef.current));
+    return getWorkerClient().exportWorkbook(targetWorkbook.exportSnapshot(), imageAssetsRef.current, sheetOriginsRef.current, exportChanges(undoStackRef.current), packageBase.current);
   }, [getWorkerClient]);
 
   const createHistoryEntry = React.useCallback((): SnapshotHistoryEntry | null => {
@@ -2533,6 +2544,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
 
     return {
       kind: "snapshot",
+      packageBase: packageBase.current,
       activeCell,
       activeSheetIndex,
       bytes: workbook.exportSnapshot(),
@@ -2575,6 +2587,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     setError(null);
     setIsLoading(false);
     setImageAssets(nextImageAssets);
+    packageBase.current = entry.packageBase;
     sheetOriginsRef.current = structuredClone(entry.origins);
     setWorkbook(nextWorkbook);
     setSheets(nextSheets);
@@ -3659,6 +3672,63 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     setImageRect(id, nextRect);
   }, [getActiveWorksheet, getColumnWidthPx, getImageById, getRowHeightPx, setImageRect]);
 
+  const applyWorkbookOperations = React.useCallback(async (operations: readonly XlsxAgentOperation[], turnId?: string, signal?: AbortSignal) => {
+    const before = createHistoryEntry();
+    if (!before || !workbook || readOnly || !activeSheet) throw new Error("Workbook is not editable.");
+    const epoch = ++drawingMutationEpoch.current;
+    const generation = loadGenerationRef.current;
+    const check = () => {
+      signal?.throwIfAborted();
+      const latest = drawingMutationState.current;
+      if (generation !== loadGenerationRef.current || epoch !== drawingMutationEpoch.current || latest.workbook !== workbook || latest.activeSheetIndex !== before.activeSheetIndex || latest.revision !== revision || latest.readOnly) {
+        throw new Error("Workbook changed during the operation.");
+      }
+    };
+    const source = await createSavedWorkbookBytes(workbook);
+    const wasm = await getSheetsWasmModule();
+    check();
+    configureWorkbookArchiveDecoder(wasm.decodeArchive);
+    configureWorkbookXmlDecoder(wasm.parseXmlTree);
+    const bytes = applyWorkbookCommands(wasm.Workbook, source, operations, locale);
+    const next = wasm.Workbook.fromBytes(bytes);
+    let assets: WorkbookImageAssets | null = null;
+    try {
+      assets = await loadWorkbookImageAssets(bytes, next);
+      check();
+    } catch (error) {
+      revokeWorkbookImageAssets(assets);
+      next.free();
+      throw error;
+    }
+    before.turnId = turnId;
+    before.checkpoint = true;
+    const last = undoStackRef.current.at(-1);
+    if (!turnId || last?.kind !== "snapshot" || last.turnId !== turnId || redoStackRef.current.length) {
+      pushHistoryEntry(undoStackRef.current, before);
+    }
+    packageBase.current = bytes;
+    redoStackRef.current = [];
+    setHistoryRevision(current => current + 1);
+    setImageAssets(assets);
+    setWorkbook(next);
+    refreshWorkbookState(next);
+    setSelectedImageId(null);
+    setSelectedChartId(null);
+    setSelectedChartElement(null);
+    setSortState(null);
+    let target = activeSheet.name;
+    for (const op of operations) {
+      if (op.kind === "xlsx_sheet" && op.action === "rename" && op.sheet === target) target = op.newName!;
+    }
+    const index = Math.max(0, next.sheetNames.indexOf(target));
+    const tabIndex = chartAssetsRef.current?.tabs.findIndex(t => t.kind === "sheet" && t.name === next.sheetNames[index]) ?? -1;
+    const tab = chartAssetsRef.current?.tabs[tabIndex];
+    if (tab?.kind === "sheet" && tab.sheetIndex !== undefined) {
+      setActiveSheetIndexState(tab.sheetIndex);
+      setActiveTabIndexState(tabIndex);
+    }
+  }, [activeSheet, createHistoryEntry, createSavedWorkbookBytes, locale, readOnly, refreshWorkbookState, revision, setImageAssets, workbook]);
+
   const commitDrawingArchiveMutation = React.useCallback(async (
     mutate: (assets: WorkbookImageAssets, charts: WorkbookChartAssets) => boolean,
     target: { kind: "image" | "chart" | "shape"; name?: string; path?: string }
@@ -4739,6 +4809,8 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
 
     const currentSnapshot = createHistoryEntry();
     if (currentSnapshot) {
+      currentSnapshot.turnId = entry.turnId;
+      currentSnapshot.checkpoint = entry.checkpoint;
       pushHistoryEntry(redoStackRef.current, currentSnapshot);
     }
     setHistoryRevision((current) => current + 1);
@@ -4771,6 +4843,8 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
 
     const currentSnapshot = createHistoryEntry();
     if (currentSnapshot) {
+      currentSnapshot.turnId = entry.turnId;
+      currentSnapshot.checkpoint = entry.checkpoint;
       pushHistoryEntry(undoStackRef.current, currentSnapshot);
     }
     setHistoryRevision((current) => current + 1);
@@ -4897,6 +4971,8 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       setCellFormula,
       setCellStyle,
       applyCellEdits,
+      workbookIdentity,
+      applyWorkbookOperations,
       setCellStyles,
       setCellValue,
       setRangeStyle,
@@ -5058,6 +5134,8 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       setCellFormula,
       setCellStyle,
       applyCellEdits,
+      workbookIdentity,
+      applyWorkbookOperations,
       setCellStyles,
       setCellValue,
       setRangeStyle,

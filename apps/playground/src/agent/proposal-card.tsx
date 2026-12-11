@@ -72,30 +72,40 @@ export function ProposalCard({
                         type="checkbox"
                         className="accent-brand"
                         aria-label={`Include ${label} ${operation.kind}`}
-                        disabled={chat.running}
+                        disabled={chat.running || review.applying}
                         checked={review.selected.includes(index)}
                         onChange={(e) => review.setSelected(index, e.target.checked)}
                       />
                     )}
-                    <button
-                      type="button"
-                      title={`Go to ${proposal.sheet}!${label}`}
-                      onClick={() => chat.reveal(proposal.sheet, operation.cell)}
-                      className="min-w-8 text-left font-medium text-brand hover:underline"
-                    >
-                      {label}
-                    </button>
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[11px]">
-                      {before !== undefined && (
-                        <>
-                          <span className="flex min-w-0 max-w-[40%] text-muted-foreground">
-                            <Sample value={before} fill={fill} />
-                          </span>
-                          <ArrowRight className="size-3 shrink-0 text-muted-foreground" />
-                        </>
-                      )}
-                      <Sample value={after} fill={fill} />
-                    </div>
+                    {!("cell" in operation) ? (
+                      <div className="min-w-0 flex-1 break-words">
+                        <div className="font-medium">{label}</div>
+                        <div className="mt-1 text-muted-foreground">{after}</div>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          disabled={operation.sheet !== undefined && operation.sheet !== chat.sheet}
+                          type="button"
+                          title={`Go to ${label}`}
+                          onClick={() => chat.reveal(operation.sheet ?? proposal.sheet, operation.cell)}
+                          className="min-w-8 text-left font-medium text-brand hover:underline"
+                        >
+                          {label}
+                        </button>
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[11px]">
+                          {before !== undefined && (
+                            <>
+                              <span className="flex min-w-0 max-w-[40%] text-muted-foreground">
+                                <Sample value={before} fill={fill} />
+                              </span>
+                              <ArrowRight className="size-3 shrink-0 text-muted-foreground" />
+                            </>
+                          )}
+                          <Sample value={after} fill={fill} />
+                        </div>
+                      </>
+                    )}
                   </li>
                 );
               })}
@@ -117,9 +127,9 @@ export function ProposalCard({
                     disabled={!review.canAccept}
                     onClick={review.accept}
                   >
-                    Keep
+                    {review.applying ? "Applying…" : "Keep"}
                   </Button>
-                  <Button size="xs" variant="ghost" onClick={review.reject}>
+                  <Button size="xs" variant="ghost" disabled={review.applying} onClick={review.reject}>
                     Discard
                   </Button>
                 </div>

@@ -228,9 +228,9 @@ export class XlsxWorkerClient {
 
   renderChart: RenderChartAsync = (...payload) => this.requestWithFallback<ChartWorkerResult>({ id: 0, type: "renderChart", payload });
 
-  exportWorkbook(snapshot: Uint8Array, assets: WorkbookImageAssets | null, origins: Array<WorkbookImageSheetOrigin | null>, changes?: CellChange[]) {
+  exportWorkbook(snapshot: Uint8Array, assets: WorkbookImageAssets | null, origins: Array<WorkbookImageSheetOrigin | null>, changes?: CellChange[], base?: Uint8Array) {
     const buffer = this.loadPayload?.buffer;
-    const source = changes && buffer ? new Uint8Array(buffer) : undefined;
+    const source = changes ? base ?? (buffer ? new Uint8Array(buffer) : undefined) : undefined;
     if (source?.[0] === 80 && source[1] === 75 && changes) {
       if (!changes.length) return Promise.resolve(source.slice());
       return this.requestWithFallback<Uint8Array>({ id: 0, type: "export", payload: { snapshot, assets: null, origins: [], source, changes } });

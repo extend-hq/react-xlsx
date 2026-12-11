@@ -1233,6 +1233,8 @@ export interface XlsxViewerLayout {
 
 export interface XlsxViewerController extends XlsxViewerPivots, XlsxViewerLayout {
   /** Applies a batch to the named active sheet as one undo step. */
+  readonly workbookIdentity: object;
+  applyWorkbookOperations(operations: readonly import("./agent/commands").XlsxAgentOperation[], turnId?: string, signal?: AbortSignal): Promise<void>;
   applyCellEdits(sheetName: string, edits: readonly XlsxCellEdit[], turnId?: string): void;
   readonly undoTurnId?: string;
   readonly redoTurnId?: string;

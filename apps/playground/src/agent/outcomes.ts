@@ -13,7 +13,12 @@ export interface EditTurn {
 export function editOutcome(turn: EditTurn, revision: number) {
   const snapshot = turn.proposal?.getSnapshot();
   if (!snapshot)
-    return turn.editRequested || turn.tools.some((tool) => tool.name === "xlsx_edit")
+    return turn.editRequested ||
+      turn.tools.some(
+        (tool) =>
+          tool.name.startsWith("xlsx_") &&
+          !["xlsx_read", "xlsx_select", "xlsx_find", "xlsx_inspect"].includes(tool.name)
+      )
       ? "not applied"
       : undefined;
   if (snapshot.status === "discarded") return "discarded";
@@ -40,7 +45,10 @@ export function withEditHistory(context: string, turns: readonly EditTurn[], sto
     const changes = edits.slice(0, remaining).map(({ label, operation, after }, index) => {
       let current: string | undefined;
       try {
-        const cell = store.inspectCell?.(proposal.sheet, operation.cell);
+        const cell =
+          "cell" in operation
+            ? store.inspectCell?.(operation.sheet ?? proposal.sheet, operation.cell)
+            : undefined;
         if (cell)
           current =
             operation.kind === "fill"
@@ -53,6 +61,7 @@ export function withEditHistory(context: string, turns: readonly EditTurn[], sto
       }
       const skipped = (status === "applied" || status === "undone") && !kept.has(index);
       return {
+        sheet: operation.sheet ?? proposal.sheet,
         address: label,
         kind: operation.kind,
         status: skipped ? "skipped" : status,

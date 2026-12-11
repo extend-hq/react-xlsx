@@ -26,6 +26,15 @@ import { editOutcome } from "./outcomes";
 import { ProposalCard } from "./proposal-card";
 
 const activities = {
+  xlsx_inspect: ["Inspect workbook", "CheckingSomething"],
+  xlsx_range: ["Edit range", "Writing"],
+  xlsx_format: ["Format cells", "Writing"],
+  xlsx_validate: ["Set validation", "Writing"],
+  xlsx_table: ["Edit table", "Writing"],
+  xlsx_chart: ["Edit chart", "Writing"],
+  xlsx_pivot: ["Edit pivot table", "Writing"],
+  xlsx_sheet: ["Edit worksheet", "Writing"],
+  xlsx_structure: ["Change layout", "Writing"],
   xlsx_select: ["Select cells", "Searching"],
   xlsx_read: ["Read cells", "CheckingSomething"],
   xlsx_find: ["Find cells", "Searching"],
@@ -181,11 +190,21 @@ export function AgentPanel({
                         "CheckingSomething",
                       ];
                       const input = tool.input as
-                        | { range?: string; query?: string; edits?: unknown[] }
+                        | {
+                            range?: string;
+                            query?: string;
+                            edits?: unknown[];
+                            name?: string;
+                            action?: string;
+                            sheet?: string;
+                          }
                         | undefined;
                       const detail = Array.isArray(input?.edits)
                         ? input.edits.length + (input.edits.length === 1 ? " edit" : " edits")
-                        : input?.query ?? input?.range;
+                        : input?.query ??
+                          [input?.action, input?.name ?? input?.range ?? input?.sheet]
+                            .filter(Boolean)
+                            .join(" · ");
                       return (
                         <div key={tool.id} className="rounded-md border px-2 py-1.5 text-xs">
                           <details>
