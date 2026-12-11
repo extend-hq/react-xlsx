@@ -149,7 +149,7 @@ export async function openXlsxAgentWorkbook(
   bytes: ArrayBuffer | Uint8Array,
   options?: import("./memory.ts").XlsxMemoryOptions
 ) {
-  const [{ getSheetsWasmModule, retainWorkbookPackage }, { createXlsxMemoryStore }] = await Promise.all([
+  const [{ getSheetsWasmModule, saveWorkbookEdits }, { createXlsxMemoryStore }] = await Promise.all([
     import("@extend-ai/react-xlsx/internal"),
     import("./memory.ts"),
   ]);
@@ -157,9 +157,8 @@ export async function openXlsxAgentWorkbook(
   const input = bytes instanceof Uint8Array ? new Uint8Array(bytes) : new Uint8Array(bytes.slice(0));
   const workbook = Workbook.fromBytes(input);
   try {
-    const serialize = options?.readOnly ? undefined : await retainWorkbookPackage(input, workbook);
-    return createXlsxMemoryStore(workbook, options, (current, original) =>
-      original || !serialize ? input.slice() : serialize(current)
+    return createXlsxMemoryStore(workbook, options, (current, changes) =>
+      saveWorkbookEdits(current, input, changes)
     );
   } catch (error) {
     workbook.free();

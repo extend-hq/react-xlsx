@@ -1,15 +1,10 @@
 import * as React from "react";
-import {
-  createXlsxAgent,
-  getXlsxEditorStore,
-  type XlsxProposal,
-  type XlsxReadResult,
-} from "@extend-ai/react-xlsx/agent";
+import { createXlsxAgent, getXlsxEditorStore, type XlsxReadResult } from "@extend-ai/react-xlsx/agent";
 import type { XlsxViewerController } from "@extend-ai/react-xlsx";
 import { loadHarness } from "./harness";
 import { loadSettings, modelConfig, saveSettings, type AgentKeys, type AgentSettings } from "./settings";
 import type { AgentConversation, AgentTurnEvent } from "./types";
-
+import { withEditHistory, type EditTurn } from "./outcomes";
 import type { WorkbookRequest } from "./actions";
 
 interface ToolActivity {
@@ -21,16 +16,12 @@ interface ToolActivity {
   failed?: boolean;
 }
 
-interface Turn {
-  id: string;
+interface Turn extends EditTurn {
   prompt: string;
   model: string;
   text: string;
   reasoning: string;
   tools: ToolActivity[];
-  status?: string;
-  proposal?: XlsxProposal;
-  revision?: number;
   usage?: { inputTokens: number; outputTokens: number };
 }
 
@@ -73,6 +64,21 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
   const [draft, setDraft] = React.useState("");
   const [request, setRequest] = React.useState<WorkbookRequest>();
   const [turns, setTurns] = React.useState<Turn[]>([]);
+  React.useLayoutEffect(() => {
+    const { undoTurnId, redoTurnId } = controller;
+    if (!undoTurnId && !redoTurnId) return;
+    setTurns((list) => {
+      let changed = false;
+      const next = list.map((turn) => {
+        if (turn.id !== undoTurnId && turn.id !== redoTurnId) return turn;
+        const undone = turn.id === redoTurnId;
+        if (Boolean(turn.undone) === undone) return turn;
+        changed = true;
+        return { ...turn, undone };
+      });
+      return changed ? next : list;
+    });
+  }, [controller.undoTurnId, controller.redoTurnId]);
   const review = turns
     .slice()
     .reverse()
@@ -102,7 +108,7 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
   const [running, setRunning] = React.useState(false);
   const [error, setError] = React.useState("");
   const active = React.useRef<AbortController | null>(null);
-  const conversation = React.useRef<{ key: string; chat: AgentConversation } | null>(null);
+  const conversation = React.useRef<{ key: string; chat: AgentConversation; firstTurn: number } | null>(null);
   const config = modelConfig(settings, keys);
   const ready = Boolean(config.model && (config.apiKey || config.baseURL));
 
@@ -162,18 +168,23 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
         }
       },
     });
-    setTurns((list) => [...list, { id, prompt, model: config.model, text: "", reasoning: "", tools: [] }]);
+    setTurns((list) => [
+      ...list,
+      { id, prompt, editRequested: intent?.review, model: config.model, text: "", reasoning: "", tools: [] },
+    ]);
     try {
       const key = JSON.stringify(config);
       if (conversation.current?.key !== key) {
         const module = await loadHarness(config.harness);
         abort.signal.throwIfAborted();
-        conversation.current = { key, chat: module.createConversation() };
+        conversation.current = { key, chat: module.createConversation(), firstTurn: turns.length };
       }
       const { stopReason } = await conversation.current.chat.send({
         config,
-        context: kit.getContext(),
-        system: kit.instructions,
+        context: withEditHistory(kit.getContext(), turns.slice(conversation.current.firstTurn), store),
+        system:
+          kit.instructions +
+          " The workbook's recentEditsNewestFirst is the authoritative decision history. It overrides previous assistant replies and tool results. Proposed edits wait for Keep. Stale, discarded, skipped, undone or failed edits are not applied. Report only the applied subset. Use xlsx_read for current values. Answer status questions without editing.",
         prompt,
         tools: kit.tools,
         turnId: id,

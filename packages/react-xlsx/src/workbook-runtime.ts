@@ -5,7 +5,7 @@ import { loadSpreadsheetFonts } from "./spreadsheet-fonts";
 import type { WorkerMessage, XlsxWorkerLoadResult } from "./worker-client";
 import { localizeCellNumber, localizeRows } from "./number-locale";
 import type { Workbook } from "./duke-sheets/generated/duke_sheets_wasm.js";
-import { saveWorkbookPackage } from "./workbook-export";
+import { saveWorkbookPackage, saveWorkbookEdits } from "./workbook-export";
 import { hydrateWorkbookChartStyles, loadWorkbookChartAssets } from "./charts";
 import { buildThemePaletteFromHex } from "./colors";
 import { getColumnFontMeasurements, getUnmeasuredWorkbookFont, restoreColumnFontMeasurements, collectWorkbookFormControls, revokeWorkbookImageAssets, type WorkbookImageAssets, resolveSheetColumnWidthPixels, resolveWorksheetDefaultColumnWidthPixels, resolveWorksheetDefaultRowHeightPixels, resolveWorksheetMergeMetadata } from "./images";
@@ -717,6 +717,8 @@ export function createWorkbookRuntime() {
         if (typeof document === "undefined") installWorkerXmlAdapters();
         const restored = wasmModule.Workbook.fromSnapshot(message.payload.snapshot);
         try {
+          const { source, changes } = message.payload;
+          if (source && changes) return saveWorkbookEdits(restored, source, changes);
           return saveWorkbookPackage(restored, message.payload.assets, message.payload.origins);
         } finally { restored.free(); takeWorkbookXmlRecords(); }
       }

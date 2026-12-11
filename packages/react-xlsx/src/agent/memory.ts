@@ -1,3 +1,4 @@
+import type { CellChange } from "../cell-package";
 import type { Workbook } from "../duke-sheets/generated/duke_sheets_wasm.js";
 import type { XlsxCellAddress, XlsxCellEdit } from "../types";
 import { validateCellEdit, writeCellEdit } from "../cell-input.ts";
@@ -20,12 +21,12 @@ export interface XlsxMemoryStore extends XlsxWorkbookStore {
   dispose(): void;
 }
 
-type Entry = { snapshot: Uint8Array; turnId?: string; sheet: string; original: boolean };
+type Entry = { snapshot: Uint8Array; turnId?: string; sheet: string; changes: CellChange[] };
 
 export function createXlsxMemoryStore(
   initial: Workbook,
   options: XlsxMemoryOptions = {},
-  serialize?: (current: Workbook, original: boolean) => Uint8Array
+  serialize?: (current: Workbook, changes: CellChange[]) => Uint8Array
 ): XlsxMemoryStore {
   const runtime = initial.constructor as typeof Workbook;
   let workbook = initial;
@@ -34,7 +35,7 @@ export function createXlsxMemoryStore(
     options.activeSheet ?? workbook.sheetNames[workbook.activeSheet] ?? workbook.sheetNames[0];
   const readOnly = Boolean(options.readOnly);
   let revision = 0;
-  let original = true;
+  let changes: CellChange[] = [];
   let disposed = false;
   const history: Entry[] = [];
   const future: Entry[] = [];
@@ -80,8 +81,8 @@ export function createXlsxMemoryStore(
     if (readOnly || !entry) return;
     const snapshot = workbook.exportSnapshot();
     const restored = runtime.fromSnapshot(entry.snapshot);
-    to.push({ ...entry, snapshot, original });
-    original = entry.original;
+    to.push({ ...entry, snapshot, changes });
+    changes = entry.changes;
     from.pop();
     activeSheet = entry.sheet;
     replace(restored);
@@ -116,14 +117,27 @@ export function createXlsxMemoryStore(
     }
     const last = history.at(-1);
     if (!turnId || turnId !== last?.turnId || last.sheet !== name || future.length) {
-      history.push({ snapshot, turnId, sheet: name, original });
+      history.push({ snapshot, turnId, sheet: name, changes });
       let size = history.reduce((sum, entry) => sum + entry.snapshot.byteLength, 0);
       while (history.length > 1 && (history.length > 32 || size > 64 * 1024 * 1024)) {
         size -= history.shift()!.snapshot.byteLength;
       }
     }
     future.length = 0;
-    original = false;
+    const byTarget = new Map<string, CellChange>();
+    for (const change of [
+      ...changes,
+      ...edits.map(({ cell, kind }) => ({ ...cell, kind, sheetIndex: index })),
+    ]) {
+      const key = [
+        change.sheetIndex,
+        change.row,
+        change.col,
+        change.kind === "formula" ? "value" : change.kind,
+      ].join(":");
+      byTarget.set(key, change);
+    }
+    changes = [...byTarget.values()];
     replace(next);
   }
 
@@ -158,11 +172,12 @@ export function createXlsxMemoryStore(
     },
     async getXlsxBytes() {
       check();
-      return serialize ? serialize(workbook, original) : workbook.saveXlsxBytes();
+      return serialize ? serialize(workbook, changes) : workbook.saveXlsxBytes();
     },
     dispose() {
       if (disposed) return;
       disposed = true;
+      changes = [];
       serialize = undefined;
       listeners.clear();
       history.length = future.length = 0;

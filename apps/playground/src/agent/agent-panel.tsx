@@ -22,6 +22,7 @@ import type { WorkbookChat } from "./use-workbook-chat";
 import clippyImage from "./clippy.webp";
 import "./clippy-motion.css";
 import { parseXlsxRange } from "@extend-ai/react-xlsx";
+import { editOutcome } from "./outcomes";
 import { ProposalCard } from "./proposal-card";
 
 const activities = {
@@ -157,6 +158,7 @@ export function AgentPanel({
               }}
             >
               {chat.turns.map((turn, index) => {
+                const outcome = editOutcome(turn, chat.revision);
                 const working = running && index === chat.turns.length - 1;
                 return (
                   <div key={turn.id} className="mb-5 flex flex-col gap-3">
@@ -236,7 +238,12 @@ export function AgentPanel({
                         </div>
                       );
                     })}
-                    {turn.text && <Markdown text={turn.text} />}
+                    {!outcome && turn.text && <Markdown text={turn.text} />}
+                    {!working && outcome === "not applied" && !turn.status && (
+                      <p role="status" className="text-xs text-muted-foreground">
+                        No changes applied.
+                      </p>
+                    )}
                     {working && !turn.text && !turn.tools.length && <ClippySprite animation="Thinking" />}
                     {turn.status && (
                       <p role="status" className="text-xs text-muted-foreground">
@@ -245,6 +252,7 @@ export function AgentPanel({
                     )}
                     {turn.proposal && (
                       <ProposalCard
+                        undone={turn.undone}
                         proposal={turn.proposal}
                         revision={turn.revision}
                         id={turn.id}

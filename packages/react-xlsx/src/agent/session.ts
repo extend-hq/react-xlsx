@@ -160,7 +160,13 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
         options.onProposal?.(entry.proposal);
       }
     }
-    return { status: mode === "apply" ? "applied" : "proposed", count: edits.length };
+    return {
+      status: mode === "apply" ? "applied" : "proposed",
+      count: edits.length,
+      applied: mode === "apply" ? edits.length : 0,
+      sheet,
+      ...(mode === "propose" ? { message: "Staged only. No edits have been applied to the workbook." } : {}),
+    };
   }
 
   return {

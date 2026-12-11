@@ -817,9 +817,9 @@ async function updateWorkbook(input: Uint8Array) {
 }
 ```
 
-Choose the target with `store.setActiveSheet(name)` before starting a turn. Use `session.getRevision()`, `session.subscribe?.(listener)`, `session.undo?.()` and `session.redo?.()` to integrate workbook history. Unchanged headless workbooks return their original bytes. Edited workbooks use the viewer’s XLSX serializer. Keep the original if you need to preserve unsupported package parts such as custom XML or legacy VML.
+Choose the target with `store.setActiveSheet(name)` before starting a turn. Use `session.getRevision()`, `session.subscribe?.(listener)`, `session.undo?.()` and `session.redo?.()` to integrate workbook history. The editor and headless store preserve the original XLSX package for agent cell edits. Unchanged workbooks and fully undone edits return the original bytes. Edits patch worksheet cells and their dependent formula caches, and append styles when required. Other parts, including custom XML, legacy VML, comments, drawings and printer settings, stay in the package. Structural changes and other operations outside the supported cell edits use the full workbook serializer. Keep a backup when working with unsupported features or signed documents.
 
-The playground loads the selected harness on demand and sends requests to the configured provider or custom API address. API keys stay in page memory and clear on reload. Stopping a turn discards pending edits. Formula and heatmap actions always open review. Click a cell address to visit it, uncheck changes to exclude them, or turn off **Follow edits** in settings to keep your current selection. Clippy offers Undo only while that turn is the latest undo step.
+The playground loads the selected harness on demand and sends requests to the configured provider or custom API address. API keys stay in page memory and clear on reload. Stopping a turn discards pending edits. Formula and heatmap actions always open review. Click a cell address to visit it, uncheck changes to exclude them, or turn off **Follow edits** in settings to keep your current selection. Clippy offers Undo only while that turn is the latest undo step. Review cards show the workbook decision. Each follow-up includes a bounded summary of recent edit decisions in the same model conversation, with skipped changes and current cell values.
 
 ## Context Menus
 

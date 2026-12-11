@@ -21,12 +21,14 @@ export function ProposalCard({
   id,
   revision,
   readOnly,
+  undone,
 }: {
   chat: WorkbookChat;
   proposal: XlsxProposal;
   id: string;
   revision?: number;
   readOnly: boolean;
+  undone?: boolean;
 }) {
   const stale = revision !== chat.revision;
   const otherSheet = chat.sheet !== proposal.sheet;
@@ -36,7 +38,6 @@ export function ProposalCard({
       readOnly={readOnly || chat.running || stale || otherSheet}
       renderReview={(review) => {
         const open = review.status === "open";
-        const undone = chat.redoTurnId === id;
         const count = open ? review.selected.length : review.acceptedIndices.length;
         if (review.status === "discarded")
           return (
@@ -48,13 +49,18 @@ export function ProposalCard({
           <div className="overflow-hidden rounded-xl border text-xs">
             <div className="flex items-center justify-between gap-2 bg-muted/50 px-3 py-2 font-medium">
               <span className="truncate">
-                {open ? "Proposed · " : ""}
+                {open ? (stale ? "Outdated · " : "Proposed · ") : ""}
                 {proposal.sheet}
               </span>
               <span className="shrink-0 text-muted-foreground" role="status">
                 {count} of {review.edits.length} {open ? "selected" : undone ? "undone" : "applied"}
               </span>
             </div>
+            {open && (
+              <p role="status" className="px-3 py-1.5 text-muted-foreground">
+                No changes applied yet.
+              </p>
+            )}
             <ul className="max-h-52 divide-y overflow-auto">
               {review.edits.map(({ label, before, after, operation }, index) => {
                 if (!open && !review.acceptedIndices.includes(index)) return null;
@@ -119,7 +125,7 @@ export function ProposalCard({
                 </div>
               </>
             )}
-            {!open && undone && (
+            {!open && chat.redoTurnId === id && (
               <div className="border-t px-2 py-1">
                 <Button size="xs" variant="ghost" disabled={chat.running} onClick={() => chat.redoTurn(id)}>
                   <Redo2 />
