@@ -172,7 +172,7 @@ export const commands = {
     "action"
   ),
 };
-type Value<S> = S extends { enum: infer T extends string[] }
+export type Value<S> = S extends { enum: infer T extends string[] }
   ? T[number]
   : S extends { type: "boolean" }
   ? boolean
@@ -231,7 +231,7 @@ export function parseCommand(
           /[\x00-\x1f]/.test(value) ||
           (!value.trim() && field !== "replacement" && field !== "title")))
     )
-      throw new Error("Invalid " + field + (schema.enum ? ". Choose " + schema.enum.join(", ") : ""));
+      throw new Error("Invalid " + field + (schema?.enum ? ". Choose " + schema.enum.join(", ") : ""));
     entries[field] = Array.isArray(value) ? Object.freeze([...value]) : value;
   }
   const op = entries as XlsxWorkbookCommand;

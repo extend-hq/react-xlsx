@@ -1,3 +1,5 @@
+import { dependencies } from "./batch.ts";
+import { operationName } from "./ops.ts";
 import { describeCommand, type XlsxAgentOperation } from "./commands.ts";
 import { cellAddressToA1 } from "../range-reference.ts";
 import type { XlsxWorkbookStore } from "./store.ts";
@@ -20,6 +22,7 @@ export interface XlsxProposal {
   readonly sheet: string;
   readonly status: XlsxProposalSnapshot["status"];
   readonly edits: readonly XlsxAgentOperation[];
+  isCurrent(store: XlsxWorkbookStore): boolean;
   getSnapshot(): XlsxProposalSnapshot;
   setSelected(index: number, selected: boolean): void;
   subscribe(listener: () => void): () => void;
@@ -31,12 +34,26 @@ function formula(text: string) {
   return text.startsWith("=") ? text : "=" + text;
 }
 
+export function selectedOperations(snapshot: XlsxProposalSnapshot, indices = snapshot.selected) {
+  const deps = dependencies();
+  const selected = new Set(indices);
+  const batch: XlsxAgentOperation[] = [];
+  snapshot.edits.forEach(({ operation }, index) => {
+    if (selected.has(index)) {
+      deps.check(operation);
+      batch.push(operation);
+    } else deps.block({ ...operation, op: operationName(operation) });
+  });
+  return batch;
+}
+
 export function createProposal(
   sheet: string,
   store: XlsxWorkbookStore,
   apply: (edits: XlsxAgentOperation[]) => void | Promise<void>,
   close: () => void
 ) {
+  const { identity, revision } = store.getState();
   let snapshot: XlsxProposalSnapshot = { status: "open", edits: [], selected: [], acceptedIndices: [] };
   const listeners = new Set<() => void>();
   function update(next: XlsxProposalSnapshot) {
@@ -123,6 +140,10 @@ export function createProposal(
     get edits() {
       return snapshot.edits.map((edit) => edit.operation);
     },
+    isCurrent(source) {
+      const current = source.getState();
+      return snapshot.status === "open" && current.identity === identity && current.revision === revision;
+    },
     getSnapshot: () => snapshot,
     subscribe(listener) {
       listeners.add(listener);
@@ -141,8 +162,9 @@ export function createProposal(
       const acceptedIndices = [...new Set(only)].sort((a, b) => a - b);
       if (!acceptedIndices.length) throw new Error("Select at least one edit.");
       acceptedIndices.forEach(validate);
+      const batch = selectedOperations(snapshot, acceptedIndices);
       const finish = () => update({ ...snapshot, status: "accepted", acceptedIndices });
-      const result = apply(acceptedIndices.map((i) => snapshot.edits[i].operation));
+      const result = apply(batch);
       if (result) {
         applying = true;
         return result.then(finish).finally(() => {

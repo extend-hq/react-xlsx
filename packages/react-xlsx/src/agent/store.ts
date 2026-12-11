@@ -35,6 +35,7 @@ export function cellFormatting(
 }
 
 export interface XlsxWorkbookStore {
+  createPreview?(): Promise<XlsxWorkbookStore & { dispose(): void }>;
   getState(): XlsxWorkbookState;
   readCell(sheet: string, cell: XlsxCellAddress): Promise<XlsxCellInfo>;
   inspectCell?(sheet: string, cell: XlsxCellAddress): XlsxCellInfo;
@@ -81,6 +82,13 @@ export function getXlsxEditorStore(current: () => XlsxViewerController): XlsxWor
   }
   return {
     inspectCell,
+    async createPreview() {
+      const c = current();
+      const bytes = await c.getXlsxBytes();
+      if (!bytes) throw new Error("Workbook unavailable.");
+      const { openXlsxAgentWorkbook } = await import("./open.ts");
+      return openXlsxAgentWorkbook(bytes, { activeSheet: c.activeSheet?.name, locale: c.locale });
+    },
     getState() {
       const c = current();
       if (c.selectionRanges !== previousSelection) {

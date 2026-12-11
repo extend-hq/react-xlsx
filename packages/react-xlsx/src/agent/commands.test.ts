@@ -1,3 +1,4 @@
+import { operationName } from "./ops.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -222,7 +223,55 @@ const cases: [XlsxWorkbookCommand[], Verify][] = [
     (i) => assert.equal(i.validations.length, 1),
   ],
   [[dropdown, { ...list, action: "clear" }], (i) => assert.equal(i.validations.length, 0)],
+  [[{ ...range, action: "lowercase", range: "A2:A4" }], (_, book) => assert.equal(cell(book, "A2"), "red")],
+  [
+    [
+      { ...range, action: "replace", range: "A2", find: "Red", replacement: "  Red  " },
+      { ...range, action: "trim", range: "A2" },
+    ],
+    (_, book) => assert.equal(cell(book, "A2"), "Red"),
+  ],
+  [
+    [
+      { ...layout, action: "freeze", range: "A2" },
+      { ...layout, action: "unfreeze", range: "A1" },
+    ],
+    (i) => assert.equal(i.freeze, null),
+  ],
+  [
+    [
+      createTable,
+      { ...table, action: "filter", column: "Group", values: ["Red"] },
+      { ...table, action: "clearFilter" },
+    ],
+    (i) => assert.equal(i.details.find((c) => c.address === "A3")!.hiddenRow, false),
+  ],
+  [
+    [
+      {
+        ...style,
+        action: "conditional",
+        range: "B2:B4",
+        fill: "FFCC00",
+        operator: "greaterThan",
+        value: "1",
+      },
+      { ...style, action: "clearConditional", range: "B2:B4" },
+    ],
+    (i) => assert.equal(i.conditionalFormats.length, 0),
+  ],
 ];
+function modelOp(command: XlsxWorkbookCommand) {
+  const { kind, action, sheet, ...args } = command;
+  const op = operationName(command);
+  if (op === "formatRange" && "range" in args) {
+    const { range, ...style } = args;
+    return { op, sheet, range, style };
+  }
+  if (op === "unfreezePanes") return { op, sheet };
+  if (op === "setValidation") return { op, sheet, validationType: action, ...args };
+  return { op, sheet, ...args };
+}
 for (const [ops, verify] of cases)
   test(
     ops.map((op) => op.kind + " " + op.action).join(" then ") +
@@ -232,11 +281,12 @@ for (const [ops, verify] of cases)
       t.after(() => store.dispose());
       async function stage() {
         const a = createXlsxAgent(store, { edits: "propose", turnId: "turn" });
-        for (const { kind, ...args } of ops) {
-          const result = await a.callTool(kind, args);
-          assert.equal(result.structuredContent?.status, "proposed", result.content[0].text);
-          assert.equal(result.structuredContent.applied, 0);
-        }
+        const result = await a.callTool("xlsx_edit", { ops: ops.map(modelOp) });
+        assert.equal(result.structuredContent?.status, "proposed", result.content[0].text);
+        assert.deepEqual(result.structuredContent.refused, []);
+        assert.equal(result.structuredContent.applied, 0);
+        assert.equal(result.structuredContent.proposed, ops.length);
+        assert.equal((await a.session.inspect!()).view, "proposed");
         return a.getProposal()!;
       }
       (await stage()).discard();
@@ -272,7 +322,7 @@ test("inspect exposes formula dependencies without write access", async (t) => {
     sheet,
     range: "B2:B2",
   });
-  assert((await a.callTool("xlsx_chart", createChart)).isError);
+  assert((await a.callTool("xlsx_edit", { ops: [modelOp(createChart)] })).isError);
   assert.deepEqual(await store.getXlsxBytes(), input);
 });
 test("mixed cross-sheet changes are atomic, reject missing prerequisites and support later cell edits", async (t) => {
@@ -305,7 +355,7 @@ test("command policy, cell-only actions, cancellation and stale proposals preven
   t.after(() => store.dispose());
   for (const opts of [{ allowEdit: () => true }, { allowCommand: () => false }]) {
     const agent = createXlsxAgent(store, opts);
-    assert((await agent.callTool("xlsx_sheet", { sheet: "New", action: "create" })).isError);
+    assert((await agent.callTool("xlsx_edit", { ops: [{ op: "createSheet", sheet: "New" }] })).isError);
   }
   const signal = new AbortController();
   const a = createXlsxAgent(store, { edits: "propose", signal: signal.signal });
@@ -324,7 +374,7 @@ test("consecutive retries do not duplicate structural proposals", async (t) => {
   t.after(() => store.dispose());
   const a = createXlsxAgent(store, { edits: "propose" });
   await a.session.command(other);
-  await a.callTool("xlsx_sheet", { action: "create", sheet: other.sheet });
+  await a.session.command(other);
   assert.equal(a.getProposal()?.edits.length, 1);
   await a.getProposal()?.accept();
   assert.deepEqual(
@@ -381,4 +431,223 @@ test("shifting rows on a different sheet preserves cached values of unrelated vo
     { kind: "xlsx_structure", sheet: "Other", action: "insertRows", range: "A1" },
   ]);
   assert.deepEqual(unzipSync(output)[path], parts[path]);
+});
+
+test("the model gets only permitted operations and fields, and typed calls enforce the same policy", async (t) => {
+  const { store, input } = fixture();
+  t.after(() => store.dispose());
+  const a = createXlsxAgent(store, { operations: ["setFormula"] });
+  assert.deepEqual(a.tools.map((t) => t.name).sort(), [
+    "xlsx_edit",
+    "xlsx_find",
+    "xlsx_inspect",
+    "xlsx_read",
+  ]);
+  const tool = a.tools.find((t) => t.name === "xlsx_edit")!;
+  const fields = tool.inputSchema.properties!.ops.items!.properties!;
+  assert.deepEqual(Object.keys(fields).sort(), ["address", "formula", "op", "sheet"]);
+  assert.deepEqual(fields.op.enum, ["setFormula"]);
+  assert.doesNotMatch(tool.description, /createSheet|setFill/);
+  assert.throws(() => a.session.command(other), /disabled/);
+  assert.throws(() => a.session.edit(sheet, [{ kind: "value", address: "B2", text: "9" }]), /disabled/);
+  assert(
+    (await a.callTool("xlsx_edit", { ops: [{ op: "setValue", sheet, address: "B2", value: "10" }] })).isError
+  );
+  assert(!createXlsxAgent(store, { operations: [] }).tools.some((t) => t.name === "xlsx_edit"));
+  assert.deepEqual(await store.getXlsxBytes(), input);
+});
+
+test("mixed proposals read selected calculated values, styles and objects across calls and follow-up turns", async (t) => {
+  const { store, input } = fixture();
+  t.after(() => store.dispose());
+  let notifications = 0;
+  const a = createXlsxAgent(store, { edits: "propose", onProposal: () => notifications++ });
+  const target = "Totals";
+  const first = await a.session.apply([
+    { op: "createSheet", sheet: target },
+    { op: "setValue", sheet: target, address: "A1", value: "Total" },
+    { op: "setFormula", sheet: target, address: "B1", formula: "=SUM(Sheet1!B2:B4)" },
+    { op: "formatRange", sheet: target, range: "A1:B1", style: { bold: true } },
+  ]);
+  assert.equal(first.proposed, 4);
+  assert.equal(first.results[2].after?.value, "6");
+  const second = await a.session.apply([{ op: "setValue", sheet, address: "B2", value: "5" }]);
+  assert.equal(notifications, 2);
+  assert.equal(second.results[0].before?.value, "1");
+  assert.equal(second.results[0].after?.value, "5");
+  const p = a.getProposal()!;
+  const b = createXlsxAgent(store, { previewProposal: p, readOnly: true });
+  for (const agent of [a, b]) {
+    const result = await agent.session.find({ sheet: target, query: "sum" });
+    assert.equal(result.view, "proposed");
+    assert.equal(result.cells[0].value, "10");
+    assert.equal((await agent.session.read({ range: "B2", view: "committed" })).cells[0].value, "1");
+    const info = await agent.callTool("xlsx_inspect", { sheet: target, range: "B1" });
+    assert.equal(info.structuredContent?.view, "proposed");
+    assert((info.structuredContent?.details as { style: { font: { bold: boolean } } }[])[0].style.font.bold);
+  }
+  p.setSelected(4, false);
+  assert.equal((await b.session.read({ sheet: target, range: "B1" })).cells[0].value, "6");
+  assert.deepEqual(await store.getXlsxBytes(), input);
+  assert.throws(() => p.accept({ only: [2] }), /required/);
+  await p.accept();
+  const bytes = await store.getXlsxBytes();
+  assert.deepEqual(unzipSync(bytes)["customXml/item1.xml"], retained);
+  assert.equal((await a.session.read({ sheet: target })).view, "committed");
+  await assert.rejects(a.session.read({ view: "proposed" }));
+  const book = Workbook.fromBytes(bytes);
+  try {
+    assert.equal(cell(book, "B1", target), "6");
+  } finally {
+    book.free();
+  }
+  store.undo();
+  assert.deepEqual(await store.getXlsxBytes(), input);
+  store.redo();
+  assert.deepEqual(await store.getXlsxBytes(), bytes);
+});
+
+test("failed prerequisites cannot redirect edits to an existing sheet and independent edits still succeed", async (t) => {
+  const { store, input } = fixture();
+  t.after(() => store.dispose());
+  const agent = createXlsxAgent(store);
+  const report = await agent.session.apply([
+    { op: "createSheet", sheet: "Other" },
+    { op: "createSheet", sheet },
+    { op: "setValue", sheet, address: "A1", value: "Wrong" },
+    { op: "setFormula", sheet: "Other", address: "B2", formula: "=Sheet1!B2*2" },
+    { op: "setValue", sheet: "Other", address: "A1", value: "OK" },
+    { op: "setFormula", sheet: "Other", address: "XFE1", formula: "=1" },
+  ]);
+  assert.deepEqual(
+    report.refused.map((r) => r.index),
+    [1, 2, 3, 5]
+  );
+  assert.deepEqual(
+    report.results.map((r) => r.index),
+    [0, 4]
+  );
+  assert.equal(report.applied, 2);
+  assert.equal((await agent.session.read({ sheet: "Other", range: "A1" })).cells[0].value, "OK");
+  assert.equal((await agent.session.read({ sheet, range: "A1" })).cells[0].value, "Group");
+  store.undo();
+  assert.deepEqual(await store.getXlsxBytes(), input);
+});
+
+test("streamed text waits for complete targets and cannot commit, including on cancellation or retry", async (t) => {
+  const { store, input } = fixture();
+  t.after(() => store.dispose());
+  const a = createXlsxAgent(store, {
+    operations: ["setValue"],
+    edits: "propose",
+    allowEdit: (_, op) => op.cell.col === 0,
+  });
+  const live = a.stream;
+  const id = "one";
+  const args = { ops: [{ op: "setValue", sheet, address: "A12", value: "ab✶" }] };
+  live.handle({ type: "tool-start", name: "xlsx_edit", id });
+  live.handle({
+    type: "tool-input-delta",
+    id,
+    delta: '{"ops":[{"op":"setValue","sheet":"Sheet1","value":"ab","address":"A1',
+  });
+  live.flush();
+  assert.equal(live.getWriting().length, 0);
+  live.handle({ type: "tool-abandoned", id });
+  live.handle({ type: "tool-start", name: "xlsx_edit", id });
+  live.handle({ type: "tool-input-delta", id, delta: JSON.stringify(args).split("✶")[0] + "\\u27" });
+  live.flush();
+  assert.equal(live.getWriting()[0].after, "ab");
+  live.handle({ type: "tool-input-delta", id, delta: '36"}]}' });
+  live.flush();
+  assert.equal(live.getWriting()[0].after, "ab✶");
+  assert.equal(a.getProposal(), undefined);
+  live.handle({ type: "tool-abandoned", id });
+  assert.equal(live.getWriting().length, 0);
+  live.handle({ type: "tool-start", name: "xlsx_edit", id });
+  live.handle({ type: "tool-input", id, input: { ops: [{ ...args.ops[0], address: "B3" }] } });
+  assert.equal(live.getWriting().length, 0);
+  live.settle();
+  const [r, again, read] = await Promise.all([
+    a.callTool("xlsx_edit", args, id),
+    a.callTool("xlsx_edit", args, id),
+    a.callTool("xlsx_read", { range: "A12" }),
+  ]);
+  assert.deepEqual(again, r);
+  assert.equal(read.structuredContent?.view, "proposed");
+  assert.equal(a.getProposal()?.edits.length, 1);
+  a.getProposal()!.discard();
+  assert.deepEqual(await store.getXlsxBytes(), input);
+});
+
+test("invalid merged cells are refused separately and a stopped preview cannot publish a proposal", async (t) => {
+  const { store } = fixture();
+  t.after(() => store.dispose());
+  const a = createXlsxAgent(store);
+  await a.session.apply([{ op: "mergeCells", sheet, range: "E1:F1" }]);
+  const before = await store.getXlsxBytes();
+  const report = await a.session.apply(
+    ["B3", "F1", "B4"].map((address) => ({ op: "setValue", sheet, address, value: "7" }))
+  );
+  assert.equal(report.applied, 2);
+  assert.deepEqual(
+    report.refused.map((r) => r.index),
+    [1]
+  );
+  store.undo();
+  assert.deepEqual(await store.getXlsxBytes(), before);
+  const controller = new AbortController();
+  const b = createXlsxAgent(store, { edits: "propose", signal: controller.signal });
+  const committing = b.session.apply([{ op: "setValue", sheet, address: "B2", value: "8" }]);
+  controller.abort();
+  await assert.rejects(committing);
+  assert.equal(b.getProposal(), undefined);
+  assert.deepEqual(await store.getXlsxBytes(), before);
+});
+
+test("cell formats in an ordered batch survive proposal review, undo, redo and reload", async (t) => {
+  const { store, input } = fixture();
+  t.after(() => store.dispose());
+  const a = createXlsxAgent(store, { edits: "propose" });
+  const args = {
+    ops: [
+      { op: "setValue", sheet, address: "E2", value: "12", formula: null },
+      { op: "setFormula", sheet, address: "F2", formula: "=E2*2" },
+      { op: "setFill", sheet, address: "F2", fill: "FF0033" },
+      { op: "setNumberFormat", sheet, address: "F2", numberFormat: "0.00" },
+    ],
+  };
+  const result = await a.callTool("xlsx_edit", args);
+  assert.equal(result.structuredContent?.proposed, 4);
+  const expected = (await a.session.read({ range: "F2" })).cells[0];
+  assert.equal(expected.value, "24.00");
+  assert.equal(expected.fill, "FF0033");
+  assert.deepEqual(await store.getXlsxBytes(), input);
+  await a.getProposal()!.accept();
+  const bytes = await store.getXlsxBytes();
+  const reopened = createXlsxMemoryStore(Workbook.fromBytes(bytes));
+  t.after(() => reopened.dispose());
+  assert.deepEqual((await createXlsxAgent(reopened).session.read({ range: "F2" })).cells[0], expected);
+  store.undo();
+  assert.deepEqual(await store.getXlsxBytes(), input);
+  store.redo();
+  assert.deepEqual(await store.getXlsxBytes(), bytes);
+});
+
+test("a new turn cannot read an obsolete or unrelated proposal as current", async (t) => {
+  const { store } = fixture();
+  const other = fixture().store;
+  t.after(() => {
+    store.dispose();
+    other.dispose();
+  });
+  const a = createXlsxAgent(store, { edits: "propose" });
+  await a.session.apply([{ op: "setValue", sheet, address: "A2", value: "Old" }]);
+  const previewProposal = a.getProposal();
+  await assert.rejects(createXlsxAgent(other, { previewProposal }).session.read({ view: "proposed" }));
+  await createXlsxAgent(store).session.apply([{ op: "setValue", sheet, address: "A2", value: "New" }]);
+  const next = createXlsxAgent(store, { previewProposal });
+  const read = await next.session.read({ range: "A2" });
+  assert.equal(read.view, "committed");
+  assert.equal(read.cells[0].value, "New");
 });

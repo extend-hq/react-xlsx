@@ -7576,6 +7576,7 @@ function XlsxGrid({
   enableCanvasSelectionAnimation = true,
   errorState,
   fileTooLargeState,
+  getCellPreview,
   getCellStyle,
   highlightClassName,
   loadingComponent,
@@ -7610,7 +7611,7 @@ function XlsxGrid({
   showImages = true
 }: Pick<
   XlsxViewerProps,
-  "renderHiddenRangeMarker" | "getContextMenuActions" | "renderContextMenu" | "enableContextMenu" | "contextMenuClassName" | "contextMenuStyle" | "allowResizeInReadOnly" | "emptyState" | "enableCanvasSelectionAnimation" | "enableGestureZoom" | "errorState" | "experimentalCanvas" | "experimentalOfficeCharts" | "fileTooLargeState" | "getCellStyle" | "highlightClassName" | "loadingComponent" | "loadingState" | "onFormControlAction" | "onFormControlChange" | "renderChartLoading" | "renderFormControl" | "renderImage" | "renderImageSelection" | "renderScroller" | "renderTableHeaderMenu" | "renderPivotTableHeaderMenu" | "pivotTableHighlightColor" | "renderActiveCellOverlay" | "renderCellEditorOverlay" | "renderSelectionPopover" | "cellEditorStyle" | "selectionColor" | "selectionFillColor" | "selectionHeaderColor" | "showImages"
+  "renderHiddenRangeMarker" | "getContextMenuActions" | "renderContextMenu" | "enableContextMenu" | "contextMenuClassName" | "contextMenuStyle" | "allowResizeInReadOnly" | "emptyState" | "enableCanvasSelectionAnimation" | "enableGestureZoom" | "errorState" | "experimentalCanvas" | "experimentalOfficeCharts" | "fileTooLargeState" | "getCellPreview" | "getCellStyle" | "highlightClassName" | "loadingComponent" | "loadingState" | "onFormControlAction" | "onFormControlChange" | "renderChartLoading" | "renderFormControl" | "renderImage" | "renderImageSelection" | "renderScroller" | "renderTableHeaderMenu" | "renderPivotTableHeaderMenu" | "pivotTableHighlightColor" | "renderActiveCellOverlay" | "renderCellEditorOverlay" | "renderSelectionPopover" | "cellEditorStyle" | "selectionColor" | "selectionFillColor" | "selectionHeaderColor" | "showImages"
 > & {
   controller: XlsxViewerController;
   palette: ViewerPalette;
@@ -10461,6 +10462,7 @@ function XlsxGrid({
         displayColLimit,
         displayRowLimit,
         formatDisplayedCell,
+        getCellPreview,
         getCellStyle,
         palette,
         pivotControlInsets,
@@ -10478,6 +10480,7 @@ function XlsxGrid({
       displayColLimit,
       displayRowLimit,
       formatDisplayedCell,
+      getCellPreview,
       getCellStyle,
       palette,
       pivotControlInsets,
@@ -10719,6 +10722,11 @@ function XlsxGrid({
       nextData.value, nextData.style, activeSheet?.themePalette, zoomFactor
     );
 
+    const previewText = getCellPreview?.({ row, col }, activeSheet?.name ?? "");
+    if (previewText !== undefined) {
+      nextData.value = previewText;
+      nextData.richText = undefined;
+    }
     if (getCellStyle) {
       const styleOverrides = getCellStyle({
         cell: { row, col },
@@ -10875,6 +10883,7 @@ function XlsxGrid({
     effectiveTables,
     pivotControlInsets,
     formatDisplayedCell,
+    getCellPreview,
     getCellStyle,
     palette,
     sparklinesByCell,
@@ -17991,6 +18000,7 @@ function XlsxViewerInner({
   experimentalCanvas = true,
   experimentalOfficeCharts,
   fileTooLargeState,
+  getCellPreview,
   getCellStyle,
   headerBackgroundColor,
   headerTextColor,
@@ -18126,6 +18136,7 @@ function XlsxViewerInner({
                   experimentalCanvas={experimentalCanvas}
                   experimentalOfficeCharts={experimentalOfficeCharts}
                   fileTooLargeState={fileTooLargeState}
+                  getCellPreview={getCellPreview}
                   getCellStyle={getCellStyle}
                   highlightClassName={highlightClassName}
                   loadingComponent={loadingComponent}

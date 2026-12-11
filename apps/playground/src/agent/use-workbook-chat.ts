@@ -1,5 +1,11 @@
 import * as React from "react";
-import { createXlsxAgent, getXlsxEditorStore, type XlsxReadResult } from "@extend-ai/react-xlsx/agent";
+import {
+  createXlsxAgent,
+  getXlsxEditorStore,
+  type XlsxLiveEdit,
+  type XlsxEditRefusal,
+  type XlsxReadResult,
+} from "@extend-ai/react-xlsx/agent";
 import type { XlsxViewerController } from "@extend-ai/react-xlsx";
 import { loadHarness } from "./harness";
 import { loadSettings, modelConfig, saveSettings, type AgentKeys, type AgentSettings } from "./settings";
@@ -14,6 +20,8 @@ interface ToolActivity {
   result?: string;
   page?: XlsxReadResult;
   failed?: boolean;
+  writing?: XlsxLiveEdit[];
+  refused?: XlsxEditRefusal[];
 }
 
 interface Turn extends EditTurn {
@@ -40,6 +48,7 @@ function applyEvent(turn: Turn, event: AgentTurnEvent): Turn {
       ? {
           result: event.result.content.map((part) => part.text).join("\n"),
           failed: !!event.result.isError,
+          refused: event.result.structuredContent?.refused as XlsxEditRefusal[] | undefined,
           page: Array.isArray(event.result.structuredContent?.cells)
             ? (event.result.structuredContent as XlsxReadResult)
             : undefined,
@@ -93,19 +102,26 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
     review?.getSnapshot ?? emptySnapshot,
     emptySnapshot
   );
+  const last = turns.at(-1);
   const previewCells = React.useMemo(() => {
-    const cells = new Map<string, string>();
-    if (open && preview?.status === "open") {
-      for (const index of preview.selected) {
-        const edit = preview.edits[index].operation;
-        if (!("cell" in edit) || (edit.sheet && edit.sheet !== review?.sheet)) continue;
-        const key = edit.cell.row + ":" + edit.cell.col;
-        if (edit.kind === "fill") cells.set(key, "#" + edit.color);
-        else if (!cells.has(key)) cells.set(key, "rgba(16, 150, 100, 0.18)");
-      }
+    const cells = new Map<string, { backgroundColor: string; text?: string }>();
+    if (!open) return cells;
+    const edits =
+      preview?.status === "open" ? preview.selected.map((index) => preview.edits[index].operation) : [];
+
+    if (last?.revision === controller.revision)
+      for (const tool of last.tools) for (const draft of tool.writing ?? []) edits.push(draft.operation);
+    for (const edit of edits) {
+      if (!("cell" in edit) || edit.sheet !== controller.activeSheet?.name) continue;
+      const key = edit.cell.row + ":" + edit.cell.col;
+      const cell = cells.get(key) ?? { backgroundColor: "rgba(16, 150, 100, 0.18)" };
+      if (edit.kind === "fill") cell.backgroundColor = "#" + edit.color;
+      if (edit.kind === "formula") cell.text = edit.text.startsWith("=") ? edit.text : "=" + edit.text;
+      if (edit.kind === "value") cell.text = edit.text;
+      cells.set(key, cell);
     }
     return cells;
-  }, [open, preview, review]);
+  }, [open, preview, last?.revision, last?.tools, controller.revision, controller.activeSheet?.name]);
   const [running, setRunning] = React.useState(false);
   const [error, setError] = React.useState("");
   const active = React.useRef<AbortController | null>(null);
@@ -155,15 +171,19 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
     setError("");
     const id = crypto.randomUUID();
     const revision = controller.revision;
+    let followed = false;
     const kit = createXlsxAgent(store, {
       turnId: id,
       edits: "propose",
       readOnly: intent?.readOnly,
       allowEdit: intent?.allowEdit,
+      operations: intent?.operations,
+      previewProposal: review,
       signal: abort.signal,
       onProposal(proposal) {
         update(id, (turn) => ({ ...turn, proposal, revision }));
-        if (settings.followEdits && proposal.edits.length) {
+        if (!followed && settings.followEdits && proposal.edits.length) {
+          followed = true;
           const first = proposal.edits[0];
           if ("cell" in first && first.sheet === proposal.sheet)
             store.reveal?.(proposal.sheet, { start: first.cell, end: first.cell });
@@ -172,8 +192,27 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
     });
     setTurns((list) => [
       ...list,
-      { id, prompt, editRequested: intent?.review, model: config.model, text: "", reasoning: "", tools: [] },
+      {
+        id,
+        revision,
+        prompt,
+        editRequested: intent?.review,
+        model: config.model,
+        text: "",
+        reasoning: "",
+        tools: [],
+      },
     ]);
+    const unsubscribe = kit.stream.subscribe(() => {
+      const writing = kit.stream.getWriting();
+      update(id, (turn) => ({
+        ...turn,
+        tools: turn.tools.map((tool) => ({
+          ...tool,
+          writing: writing.filter((draft) => draft.toolCallId === tool.id),
+        })),
+      }));
+    });
     try {
       const key = JSON.stringify(config);
       if (conversation.current?.key !== key) {
@@ -186,13 +225,15 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
         context: withEditHistory(kit.getContext(), turns.slice(conversation.current.firstTurn), store),
         system:
           kit.instructions +
-          " The workbook's recentEditsNewestFirst is the authoritative decision history. It overrides previous assistant replies and tool results. Proposed edits wait for Keep. Stale, discarded, skipped, undone or failed edits are not applied. Report only the applied subset. Use xlsx_read for current values. Answer status questions without editing.",
+          " The workbook's recentEditsNewestFirst is the authoritative decision history. It overrides previous assistant replies and tool results. Proposed edits wait for Keep. Stale, discarded, skipped, undone or failed edits are not applied. Report only the applied subset. Use xlsx_read with view committed for saved values. An open proposal is a preview until the user keeps it. Answer status questions without editing.",
         prompt,
         tools: kit.tools,
         turnId: id,
         signal: abort.signal,
         onEvent(event) {
-          if (active.current === abort) update(id, (turn) => applyEvent(turn, event));
+          if (active.current !== abort) return;
+          if (event.type !== "tool-input-delta") update(id, (turn) => applyEvent(turn, event));
+          if (settings.streamEdits && "id" in event) kit.stream.handle(event);
         },
       });
       abort.signal.throwIfAborted();
@@ -219,6 +260,8 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
         status: abort.signal.aborted ? "Stopped" : cause instanceof Error ? cause.message : String(cause),
       }));
     } finally {
+      kit.stream.settle();
+      unsubscribe();
       if (active.current === abort) {
         active.current = null;
         setRunning(false);

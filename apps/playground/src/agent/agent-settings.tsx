@@ -317,8 +317,14 @@ export function AgentSettingsView({
           <SwitchRow
             checked={settings.proposeEdits}
             label="Propose edits"
-            hint="Review cell changes before applying them to the workbook."
+            hint="Review changes before applying them to the workbook."
             onCheckedChange={checked => change({ proposeEdits: checked })}
+          />
+          <SwitchRow
+            checked={settings.streamEdits}
+            label="Stream edits"
+            hint="Preview edits as the assistant writes them."
+            onCheckedChange={checked => change({ streamEdits: checked })}
           />
           <SwitchRow
             checked={settings.followEdits}

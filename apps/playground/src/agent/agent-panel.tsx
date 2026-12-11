@@ -27,18 +27,10 @@ import { ProposalCard } from "./proposal-card";
 
 const activities = {
   xlsx_inspect: ["Inspect workbook", "CheckingSomething"],
-  xlsx_range: ["Edit range", "Writing"],
-  xlsx_format: ["Format cells", "Writing"],
-  xlsx_validate: ["Set validation", "Writing"],
-  xlsx_table: ["Edit table", "Writing"],
-  xlsx_chart: ["Edit chart", "Writing"],
-  xlsx_pivot: ["Edit pivot table", "Writing"],
-  xlsx_sheet: ["Edit worksheet", "Writing"],
-  xlsx_structure: ["Change layout", "Writing"],
   xlsx_select: ["Select cells", "Searching"],
   xlsx_read: ["Read cells", "CheckingSomething"],
   xlsx_find: ["Find cells", "Searching"],
-  xlsx_edit: ["Prepare cell edits", "Writing"],
+  xlsx_edit: ["Edit workbook", "Writing"],
 } as const;
 
 export function AgentPanel({
@@ -193,14 +185,14 @@ export function AgentPanel({
                         | {
                             range?: string;
                             query?: string;
-                            edits?: unknown[];
+                            ops?: unknown[];
                             name?: string;
                             action?: string;
                             sheet?: string;
                           }
                         | undefined;
-                      const detail = Array.isArray(input?.edits)
-                        ? input.edits.length + (input.edits.length === 1 ? " edit" : " edits")
+                      const detail = Array.isArray(input?.ops)
+                        ? input.ops.length + (input.ops.length === 1 ? " edit" : " edits")
                         : input?.query ??
                           [input?.action, input?.name ?? input?.range ?? input?.sheet]
                             .filter(Boolean)
@@ -228,6 +220,25 @@ export function AgentPanel({
                               {tool.result}
                             </pre>
                           </details>
+                          {!!tool.writing?.length && (
+                            <div role="status" className="mt-1.5 space-y-1 border-t pt-1.5">
+                              <p className="text-muted-foreground">Writing preview</p>
+                              {tool.writing.slice(-4).map(({ label, after }, index) => (
+                                <div key={index} className="flex gap-2">
+                                  <span className="shrink-0 font-medium text-brand">{label}</span>
+                                  <span className="truncate font-mono">{after}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {tool.refused?.map(({ index, op, reason }) => (
+                            <p key={index} className="mt-1.5 break-words text-destructive">
+                              Skipped {op ?? "edit"} · {reason}
+                            </p>
+                          ))}
+                          {tool.page?.view === "proposed" && (
+                            <p className="mt-1 text-muted-foreground">Read from proposal</p>
+                          )}
                           {tool.page && tool.name === "xlsx_find" && (
                             <div className="mt-1.5 space-y-1 border-t pt-1.5">
                               <p className="truncate text-muted-foreground">

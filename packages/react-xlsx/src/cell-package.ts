@@ -382,5 +382,5 @@ export function saveCellChanges(
     }
   }
   styles.save();
-  return zipSync(archive, { level: 6 });
+  return zipSync(archive, { level: 6, mtime: new Date(1980, 0, 1) });
 }

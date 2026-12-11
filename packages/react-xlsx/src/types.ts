@@ -1949,6 +1949,8 @@ export interface XlsxViewerProps extends UseXlsxViewerControllerOptions {
   errorState?: React.ReactNode | ((error: Error) => React.ReactNode);
   /** Content shown when `maxFileSizeBytes` rejects a file. */
   fileTooLargeState?: React.ReactNode | ((props: XlsxFileTooLargeRenderProps) => React.ReactNode);
+  /** Transient grid text. Leaves the workbook, clipboard and editor input unchanged. */
+  getCellPreview?: (cell: XlsxCellAddress, sheetName: string) => string | undefined;
   /**
    * Returns extra CSS style overrides for an individual cell. Called for every rendered cell
    * with the cell's address, sheet, resolved style, and contextual flags. Return `undefined`

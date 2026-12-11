@@ -155,6 +155,16 @@ export function createXlsxMemoryStore(
   }
 
   return {
+    async createPreview() {
+      check();
+      const source = serialize?.(workbook, changes, base);
+      return createXlsxMemoryStore(
+        runtime.fromSnapshot(workbook.exportSnapshot()),
+        { activeSheet, locale: options.locale },
+        serialize && ((next, edits, bytes) => serialize!(next, edits, bytes ?? source)),
+        execute
+      );
+    },
     getState() {
       check();
       sheets ??= workbook.sheetNames.map((name, index) => {

@@ -779,49 +779,61 @@ Supply a getter for the latest controller. React integrations can read it from a
 | --- | --- | --- |
 | `xlsx_read` | Optional worksheet name, A1 range, continuation offset | Cell addresses, displayed values, formulas and available RGB fills and number formats |
 | `xlsx_find` | Query and optional worksheet, range and offset | Matching values or formulas, ignoring case, with the searched range and scanned cell count |
-| `xlsx_edit` | Worksheet name and edits with `address`, `kind` and `text` | Applies or proposes `value`, `formula`, `fill` (six RGB hex digits) and `numberFormat` (Excel format code) |
+| `xlsx_edit` | Ordered `ops` array with an `op` and `sheet` per item | Indexed results and refusals, applied and proposed counts, cell values and formulas before and after |
 | `xlsx_select` | A1 range on the active sheet | Selects and scrolls to the range when the store supports navigation |
 | `xlsx_inspect` | Optional sheet and range of up to 128 cells | Used range, sheets, names, merges, frozen panes, tables, charts, pivots, rules and validations. A range adds displayed values, styles, dimensions and formula references. |
-| `xlsx_range` | Sheet, range and action | Copy to a destination, move within a sheet, autofill a target range with relative formulas, clear contents, trim, change case or replace text |
-| `xlsx_format` | Sheet, range, action and style properties | Fonts, borders, fills, alignment, wrapping, number formats and conditional cell comparisons |
-| `xlsx_structure` | Sheet, range, action and optional size | Insert or delete rows and columns, adjust row height or column width, merge, unmerge, freeze and unfreeze |
-| `xlsx_sheet` | Sheet, action and optional new name | Create, rename or delete worksheets |
-| `xlsx_table` | Sheet, name, action, range or column header | Create a table with headers, sort by one column, filter by values, clear filters or remove the table while retaining data |
-| `xlsx_chart` | Sheet, name, action, source range, chart type and destination | Create, update or remove column, bar, line, area, pie and doughnut charts. The first row provides series names and the first column supplies categories. |
-| `xlsx_pivot` | Sheet, name, action, source range, destination, axis fields and measure | Create, update, refresh or remove a pivot. Use exact header names in `rows`, `columns` and `valueField`. |
-| `xlsx_validate` | Sheet, range, action, values or formulas | Dropdowns, whole numbers, decimals, dates, text lengths, custom formulas and removal of matching rules |
-
-Built-in stores support named worksheets in the same turn. The SDK exposes the command schemas through `listTools()`. A custom store can opt into metadata reads with `inspect` and atomic workbook commands with `applyOperations`. Set `allowCommand(command)` to restrict workbook commands. Setting `allowEdit` scopes the agent to cell edits on the active worksheet and removes the broader mutation tools. Read-only sessions omit all mutation tools.
 
 ### Combine worksheet operations
 
-Use `session.command` with the exported `XlsxWorkbookCommand` union. Await each call and the final decision. The SDK runs the selected operations in order and commits a successful proposal as one undo step. If the selection omits a prerequisite, acceptance can fail. The proposal stays open and the workbook stays unchanged.
+The model uses one edit tool. Call `agent.session.apply(ops)` for the equivalent typed API. The exported `XlsxOp` union describes each operation and its fields. The lower-level `session.edit` and `session.command` primitives remain available.
 
 ```ts
-const agent = createXlsxAgent(store, { edits: "propose", turnId });
-await agent.session.command({ kind: "xlsx_sheet", action: "create", sheet: "Summary" });
-await agent.session.edit("Summary", [
-  { address: "A1", kind: "value", text: "Total" },
-  { address: "B1", kind: "formula", text: "=SUM(Data!B2:B20)" },
-]);
-await agent.session.command({
-  kind: "xlsx_format", action: "style", sheet: "Summary", range: "A1:B1", bold: true,
+const agent = createXlsxAgent(store, {
+  edits: "propose",
+  operations: ["createSheet", "setValue", "setFormula", "formatRange"],
+  turnId,
 });
-const review = agent.getProposal()!;
-await review.accept();
+const report = await agent.session.apply([
+  { op: "createSheet", sheet: "Summary" },
+  { op: "setValue", sheet: "Summary", address: "A1", value: "Total" },
+  { op: "setFormula", sheet: "Summary", address: "B1", formula: "=SUM(Data!B2:B20)" },
+  { op: "formatRange", sheet: "Summary", range: "A1:B1", style: { bold: true } },
+]);
+if (!report.refused.length) {
+  const preview = await agent.session.read({ sheet: "Summary", range: "A1:B1" });
+  await agent.getProposal()?.accept();
+}
 ```
+
+| Scope | Operations |
+| --- | --- |
+| Cells | `setValue`, `setFormula`, `setFill`, `setNumberFormat` |
+| Ranges | `copyRange`, `moveRange`, `autofill`, `clearRange`, `trim`, `uppercase`, `lowercase`, `replaceText` |
+| Formatting | `formatRange`, `addConditionalFormat`, `clearConditionalFormat` |
+| Layout | `insertRows`, `deleteRows`, `insertColumns`, `deleteColumns`, `setRowHeight`, `setColumnWidth`, `mergeCells`, `unmergeCells`, `freezePanes`, `unfreezePanes` |
+| Worksheets | `createSheet`, `renameSheet`, `deleteSheet` |
+| Tables | `createTable`, `sortTable`, `filterTable`, `clearTableFilter`, `removeTable` |
+| Charts | `createChart`, `updateChart`, `removeChart` |
+| Pivot tables | `createPivot`, `updatePivot`, `refreshPivot`, `removePivot` |
+| Validation | `setValidation`, `clearValidation` |
+
+Use `operations` to limit the schema, tool description and execution to specific `XlsxOpName` values. An empty list or read-only session removes the edit tool. Set `allowCommand` for additional command checks. Setting `allowEdit` limits writes to permitted cell edits on the active sheet. Custom stores can supply `inspect` for metadata, `applyOperations` for atomic commands and `createPreview` for an isolated, disposable working copy. Both command methods are needed for model-driven workbook commands. Without a preview store, simple cell previews overlay the requested inputs and leave calculated formula values blank.
+
+Each `xlsx_edit` call accepts 1–256 ordered operations. Review `results` and `refused` by their zero-based input indices. Independent valid operations can succeed alongside refusals. A failed creation blocks dependent edits to the named sheet or object in that batch. The accepted subset commits together. In direct mode, pass a shared `turnId` to group consecutive edits. Use a proposal to review a whole turn before committing anything.
 
 Use unqualified A1 references and specify the worksheet separately. Command ranges are bounded to 100,000 cells. Autofill repeats the source pattern and translates relative cell references. For cross-sheet moves use copy followed by clear. Structural shifts reject layouts with tables, drawings, grouped formulas or affected pivots that cannot be shifted safely. Conditional formatting and validation removal target matching ranges. Check each pivot’s `unsupportedFeatures` in `xlsx_inspect` before requesting changes. Workbooks with linked controls may restrict pivot updates and refreshes. Updating a chart rebuilds its definition and may reset custom styling. Keep originals for unsupported features, signed workbooks and complex workbook dependencies.
 
-Reads default to the active worksheet’s used range. Supply the returned `nextOffset` with the same arguments to continue. Use `agent.tools` for directly executable tools or `listTools()` and `callTool()` for a transport. A tool-call ID makes retries idempotent within the turn. For typed operations, `createXlsxSession(store, options)` exposes `read`, `find`, `inspect`, `edit` and `command`. Wrap that session with `createXlsxTools(session)` to expose it to a harness.
+Reads default to the active worksheet’s used range. Supply the returned `nextOffset` with the same arguments to continue. Use `agent.tools` for directly executable tools or `listTools()` and `callTool()` for a transport. A tool-call ID makes retries idempotent within the turn. For typed operations, `createXlsxSession(store, options)` exposes `read`, `find`, `inspect`, `apply`, `edit` and `command`. Wrap that session with `createXlsxTools(session)` to expose it to a harness.
 
-Each `xlsx_edit` call contains 1–256 individual cell edits. Pass a shared `turnId` to group consecutive cell edits in direct mode. Use a proposal to guarantee one step across different kinds of edits.
+### Stream edits
+
+Pass the harness’s `tool-start`, `tool-input-delta`, `tool-input`, `tool-result` and `tool-abandoned` events to `agent.stream.handle(event)`. Subscribe with `agent.stream.subscribe(listener)` and render `agent.stream.getWriting()`. A partial cell input appears only after its target is complete. The viewer’s `getCellPreview` and `getCellStyle` can show draft text and fills without changing workbook data. The harness still executes the final tool call exactly once. Call `agent.stream.settle()` in a `finally` block to clear any remaining drafts.
 
 ### Review changes
 
-With `edits: "propose"`, the agent accumulates up to 1,024 changes, including up to 64 workbook commands. Reads show the current workbook while edits await review. Repeated edits to a cell’s contents replace the earlier suggestion. Fill and number format changes can be accepted separately.
+With `edits: "propose"`, the agent accumulates up to 1,024 changes, including up to 64 workbook commands. Read, find and inspect default to the selected changes in the open proposal. The result’s `view` identifies `proposed` or `committed`. Request `view: "committed"` to see saved data or `view: "proposed"` to require a current preview. Exports always use the committed workbook. To answer follow-up questions, pass the current open review as `previewProposal` on a new turn. New writes start a separate proposal. Repeated edits to a cell’s contents replace the earlier suggestion. Fill and number format changes can be accepted separately.
 
-Pass `onProposal` to receive the review as soon as the first batch arrives, or call `agent.getProposal()` after the turn. Use `proposal.subscribe(listener)` and `proposal.getSnapshot()` for before and after values, selected indices and status. Custom stores can provide `inspectCell` to supply the original values. Call `setSelected(index, false)` to exclude an edit, then `await proposal.accept()` to apply the selection in one undo step. You can also call `await proposal.accept({ only: [0, 2] })` or `discard()`. Acceptance checks the workbook identity, revision, active sheet and edit permissions.
+Pass `onProposal` to receive the review as soon as the first batch arrives, or call `agent.getProposal()` after the turn. Use `proposal.subscribe(listener)` and `proposal.getSnapshot()` for before and after values, selected indices and status. Custom stores can provide `inspectCell` to supply the original values. Call `setSelected(index, false)` to exclude an edit, then `await proposal.accept()` to apply the selection in one undo step. You can also call `await proposal.accept({ only: [0, 2] })` or `discard()`. Acceptance checks the workbook identity, revision, active sheet and edit permissions. If a required operation is excluded, acceptance can fail. The proposal stays open and the workbook stays unchanged.
 
 React hosts can import `XlsxProposalReview` from `@extend-ai/react-xlsx` and pass a proposal, an optional `readOnly` flag, and an optional `renderReview` callback for custom controls. Disable acceptance until the turn finishes if the model can issue additional calls.
 

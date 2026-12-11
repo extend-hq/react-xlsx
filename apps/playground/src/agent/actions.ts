@@ -6,6 +6,7 @@ export interface WorkbookRequest {
   sheet: string;
   review?: boolean;
   readOnly?: boolean;
+  operations?: XlsxAgentOptions["operations"];
   allowEdit?: XlsxAgentOptions["allowEdit"];
 }
 
@@ -13,6 +14,7 @@ export function formulaRequest(sheet: string, cell: XlsxCellAddress, instruction
   return {
     sheet,
     review: true,
+    operations: ["setFormula"],
     prompt: `Write a formula in ${sheet}!${cellAddressToA1(cell)} ${instruction}`,
     allowEdit: (_, edit) =>
       edit.kind === "formula" && edit.cell.row === cell.row && edit.cell.col === cell.col,
@@ -64,6 +66,7 @@ export function worksheetActions(
           start({
             sheet,
             review: true,
+            operations: ["setFill"],
             prompt: `Apply a heatmap to numeric cells in ${addresses} on ${sheet} using fill colors. Read the values first, then supply one fill edit per numeric cell.`,
             allowEdit: (_, edit) =>
               edit.kind === "fill" &&

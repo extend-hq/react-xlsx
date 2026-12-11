@@ -1193,10 +1193,14 @@ export function App() {
   );
 
   const chat = useWorkbookChat(controller, source);
+  const getCellPreview = React.useCallback<NonNullable<XlsxViewerProps["getCellPreview"]>>(
+    ({ row, col }) => chat.previewCells.get(row + ":" + col)?.text,
+    [chat.previewCells],
+  );
   const getCellStyle = React.useCallback<NonNullable<XlsxViewerProps["getCellStyle"]>>(
     ({ cell, isTableHeader }) => {
       const preview = chat.previewCells.get(cell.row + ":" + cell.col);
-      if (preview) return { backgroundColor: preview };
+      if (preview) return { backgroundColor: preview.backgroundColor };
       if (!settings.bandedRows || isTableHeader || cell.row % 2 !== 1) return undefined;
       return { backgroundColor: settings.documentDark ? "rgba(63, 178, 122, 0.14)" : "rgba(16, 124, 65, 0.06)" };
     },
@@ -1317,6 +1321,7 @@ export function App() {
                   emptyState={<EmptyWorkbook onLoadSample={loadSample} onOpenFile={openFilePicker} />}
                   experimentalCanvas={settings.experimentalCanvas}
                   fileTooLargeState={<div className="grid h-full place-items-center text-sm font-medium">File is too large</div>}
+                  getCellPreview={getCellPreview}
                   getCellStyle={getCellStyle}
                   height="100%"
                   highlightClassName={settings.customHighlightStyle ? "playground-range-highlight" : undefined}
