@@ -1232,6 +1232,8 @@ export interface XlsxViewerLayout {
 }
 
 export interface XlsxViewerController extends XlsxViewerPivots, XlsxViewerLayout {
+  /** Applies a batch to the named active sheet as one undo step. */
+  applyCellEdits(sheetName: string, edits: readonly XlsxCellEdit[]): void;
   activeCell: XlsxCellAddress | null;
   activeCellAddress: string | null;
   activeSheet: XlsxSheetData | null;
@@ -1473,7 +1475,20 @@ export interface XlsxViewerZoom {
   zoomScale: number;
 }
 
+export interface XlsxCustomMenuAction {
+  id: string;
+  label: string;
+  disabled?: boolean;
+  run(context: XlsxContextMenuContext, signal: AbortSignal): void | Promise<void>;
+}
+
+export type XlsxCellEdit = { cell: XlsxCellAddress } & (
+  | { kind: "value" | "formula"; text: string }
+  | { kind: "fill"; color: string }
+);
+
 export type XlsxContextMenuActionId =
+  | `custom:${string}`
   | "bringToFront" | "bringForward" | "sendBackward" | "sendToBack"
   | "arrange" | "changeChartType"
   | `chartType:${string}` | `chartFamily:${string}`
@@ -1985,6 +2000,8 @@ export interface XlsxViewerProps extends UseXlsxViewerControllerOptions {
   experimentalOfficeCharts?: OfficeCharts;
   /** Replaces the loading placeholder for chart metadata, chart rendering code, and map geometry. */
   renderChartLoading?: (props: XlsxChartLoadingRenderProps) => React.ReactNode;
+  /** Adds host-defined commands to the menu for the current target. */
+  getContextMenuActions?: (context: XlsxContextMenuContext) => readonly XlsxCustomMenuAction[];
   /** Replaces menu contents. Use runAction for built-in commands and closeMenu after custom commands. */
   renderContextMenu?: (props: XlsxContextMenuRenderProps) => React.ReactNode;
   /** Replaces the header marker for a contiguous hidden range. Return null to omit it. */

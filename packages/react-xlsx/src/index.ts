@@ -53,6 +53,8 @@ export type {
   XlsxDisplayedCellFormatter,
   XlsxCopyOptions,
   XlsxContextMenuAction,
+  XlsxCustomMenuAction,
+  XlsxCellEdit,
   XlsxContextMenuActionId,
   XlsxContextMenuContext,
   XlsxContextMenuRenderProps,

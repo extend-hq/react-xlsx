@@ -38,7 +38,7 @@ export default defineConfig([
   {
     clean: false,
     dts: true,
-    entry: ["src/index.ts"],
+    entry: { index: "src/index.ts", agent: "src/agent/index.ts" },
     esbuildPlugins: [sharedCorePlugin()],
     external: [...external, "@extend-ai/react-xlsx/vanilla", "@extend-ai/react-xlsx/internal"],
     format: ["esm", "cjs"],

@@ -7583,6 +7583,7 @@ function XlsxGrid({
   onFormControlAction,
   onFormControlChange,
   renderChartLoading,
+  getContextMenuActions,
   renderContextMenu,
   renderHiddenRangeMarker,
   enableContextMenu = true,
@@ -7609,7 +7610,7 @@ function XlsxGrid({
   showImages = true
 }: Pick<
   XlsxViewerProps,
-  "renderHiddenRangeMarker" | "renderContextMenu" | "enableContextMenu" | "contextMenuClassName" | "contextMenuStyle" | "allowResizeInReadOnly" | "emptyState" | "enableCanvasSelectionAnimation" | "enableGestureZoom" | "errorState" | "experimentalCanvas" | "experimentalOfficeCharts" | "fileTooLargeState" | "getCellStyle" | "highlightClassName" | "loadingComponent" | "loadingState" | "onFormControlAction" | "onFormControlChange" | "renderChartLoading" | "renderFormControl" | "renderImage" | "renderImageSelection" | "renderScroller" | "renderTableHeaderMenu" | "renderPivotTableHeaderMenu" | "pivotTableHighlightColor" | "renderActiveCellOverlay" | "renderCellEditorOverlay" | "renderSelectionPopover" | "cellEditorStyle" | "selectionColor" | "selectionFillColor" | "selectionHeaderColor" | "showImages"
+  "renderHiddenRangeMarker" | "getContextMenuActions" | "renderContextMenu" | "enableContextMenu" | "contextMenuClassName" | "contextMenuStyle" | "allowResizeInReadOnly" | "emptyState" | "enableCanvasSelectionAnimation" | "enableGestureZoom" | "errorState" | "experimentalCanvas" | "experimentalOfficeCharts" | "fileTooLargeState" | "getCellStyle" | "highlightClassName" | "loadingComponent" | "loadingState" | "onFormControlAction" | "onFormControlChange" | "renderChartLoading" | "renderFormControl" | "renderImage" | "renderImageSelection" | "renderScroller" | "renderTableHeaderMenu" | "renderPivotTableHeaderMenu" | "pivotTableHighlightColor" | "renderActiveCellOverlay" | "renderCellEditorOverlay" | "renderSelectionPopover" | "cellEditorStyle" | "selectionColor" | "selectionFillColor" | "selectionHeaderColor" | "showImages"
 > & {
   controller: XlsxViewerController;
   palette: ViewerPalette;
@@ -17956,6 +17957,7 @@ function XlsxGrid({
           editSize={axis => setContextMenu({ ...contextMenu, sizeAxis: axis })}
           editCell={() => startEditing(contextMenu.context.cell, undefined, "context-menu")}
           selectExtent={(kind) => selectContextExtent(kind, contextMenu.context.selection)}
+          getContextMenuActions={getContextMenuActions}
           renderContextMenu={renderContextMenu}
           contextMenuClassName={contextMenuClassName}
           contextMenuStyle={contextMenuStyle}
@@ -17990,6 +17992,7 @@ function XlsxViewerInner({
   onFormControlAction,
   onFormControlChange,
   renderChartLoading,
+  getContextMenuActions,
   renderContextMenu,
   renderHiddenRangeMarker,
   enableContextMenu = true,
@@ -18121,6 +18124,7 @@ function XlsxViewerInner({
                   palette={palette}
                   renderChartLoading={renderChartLoading}
                   renderHiddenRangeMarker={renderHiddenRangeMarker}
+                  getContextMenuActions={getContextMenuActions}
                   renderContextMenu={renderContextMenu}
                   enableContextMenu={enableContextMenu}
                   contextMenuClassName={contextMenuClassName}

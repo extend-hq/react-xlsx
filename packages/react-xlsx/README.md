@@ -141,8 +141,9 @@ You can also call `initWasm()` (optionally with a source) ahead of time to warm 
 
 ## Main Entry Points
 
-The package provides a vanilla JavaScript entry point and three levels of React API:
+The package provides JavaScript, React and agent APIs.
 
+- `@extend-ai/react-xlsx/agent` exports typed sessions, workbook tools and proposal review.
 - `@extend-ai/react-xlsx/vanilla` exports `createXlsxViewer`, the `XlsxViewer` instance class, and utilities for JavaScript applications.
 
 `@extend-ai/react-xlsx` exports:
@@ -753,6 +754,39 @@ Try the experimental editor with cell formatting, formulas, undo/redo, and expor
 
 [![XLSX editor with formatting controls and a styled worksheet](https://raw.githubusercontent.com/extend-hq/react-xlsx/main/docs/readme-assets/extend-ui-xlsx-editor.png)](https://www.extend.ai/ui/docs/components/xlsx-editor)
 
+## Workbook agent
+
+Import the provider-independent SDK from `@extend-ai/react-xlsx/agent`. Create one agent per model turn. Pass its instructions to your system prompt and its selection context alongside the user’s message. The package accepts any harness that can call JavaScript functions.
+
+```ts
+import { createXlsxAgent, getXlsxEditorStore } from "@extend-ai/react-xlsx/agent";
+import type { XlsxViewerController } from "@extend-ai/react-xlsx";
+
+function startTurn(current: () => XlsxViewerController, signal: AbortSignal) {
+  const store = getXlsxEditorStore(current);
+  return createXlsxAgent(store, { edits: "propose", signal });
+}
+
+const agent = startTurn(getCurrentController, abortController.signal);
+const { tools } = agent.listTools();
+const context = agent.getContext();
+const result = await agent.callTool(toolName, input, toolCallId);
+```
+
+Supply a getter for the latest controller. React integrations can read it from a ref updated after each render. Vanilla integrations can use the viewer’s `getController()` once a workbook has loaded. A headless host can implement `XlsxWorkbookStore` directly. Its `identity` identifies the open workbook, its `revision` advances on edits, and its `apply` commits a batch atomically.
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `xlsx_read` | Optional worksheet name, A1 range, continuation offset | Populated cells with A1 addresses, displayed values and formulas |
+| `xlsx_find` | Query and optional worksheet, range and offset | Matching values or formulas, ignoring case |
+| `xlsx_edit` | Active sheet name and edits with `address`, `kind` and `text` | Applies or proposes values, formulas and RGB fills |
+
+Reads default to the active worksheet’s used range. Supply the returned `nextOffset` with the same arguments to continue. Use `agent.tools` for directly executable tools or `listTools()` and `callTool()` for a transport. A tool-call ID makes retries idempotent within the turn. For typed operations, `createXlsxSession(store, options)` exposes `read`, `find`, and `edit`. Wrap that session with `createXlsxTools(session)` to expose it to a harness.
+
+Direct mode records one undo step per edit call. With `edits: "propose"`, a turn accumulates edits. Display `agent.getProposal()?.edits` for review, then call `accept()` to commit them as one undo step or `discard()` to drop them. Reads show the current workbook while edits await review. Acceptance checks the workbook, revision, active worksheet and editability. Set `readOnly: true` to offer only read and find, or supply `allowEdit(sheet, edit)` to limit an action to its target cells and edit kinds.
+
+The playground loads the selected harness on demand and sends requests to the configured provider or custom API address. API keys stay in page memory and clear on reload. It stages each turn’s edits until the reply completes. Stopping a turn discards pending changes. Formula and heatmap actions always offer Keep and Discard.
+
 ## Context Menus
 
 Right-click a chart, image, worksheet cell, row header, column header, or the top-left corner to open the context menu. Right-clicking inside a selection preserves the range. Shift+F10 or the context-menu key opens it at the active cell; arrow keys navigate and Escape dismisses it.
@@ -764,6 +798,19 @@ Row and column headers have their own menus. In editing mode they offer Cut, Cop
 Chart and image menus start with Undo and Redo, followed by a separator. Drawing Cut and Copy are not offered; copying worksheet cells remains supported. Bring to Front and Send to Back contain the one-step layer commands. Charts also have a nested Change Chart Type menu, grouped by family; options that require a different series count are disabled. Drawing positions, sizes, layer order, and chart types participate in undo/redo and are preserved by `download()` and `exportXlsx()`.
 
 Pasting drawings from Excel uses browser clipboard APIs and places their top-left corner at the active cell. See [Pasting from Excel](#pasting-from-excel) for supported representations and browser requirements. The controller, `useXlsxViewerCharts()`, and `useXlsxViewerImages()` expose `pasteDrawingFromClipboard()`, `arrangeDrawing(kind, id, order)`, and `changeChartType(id, type)`.
+
+Supply `getContextMenuActions` to add commands to the built-in or custom-rendered menu. Each command has a unique ID, label, optional disabled state and callback. The callback receives the clicked context and a signal that aborts when the menu closes. Use the captured context when starting an assistant request.
+
+```tsx
+<XlsxViewer
+  controller={controller}
+  getContextMenuActions={context => context.kind === "cell" ? [{
+    id: "explain",
+    label: "Explain selection",
+    run: target => openAssistant({ sheet: target.sheetName, range: target.selection }),
+  }] : []}
+/>
+```
 
 Customize the existing menu with `contextMenuClassName`, `contextMenuStyle`, and CSS variables, or replace its contents with `renderContextMenu`:
 

@@ -59,7 +59,10 @@ import { FormulaEditorDemo } from "@/components/formula-editor-demo";
 import { FormulaContextMenu } from "@/components/formula-context-menu";
 import { WorksheetHeaderMenu } from "@/components/worksheet-header-menu";
 import { InsertPivotButton, PivotPlaygroundProvider, PivotPlaygroundLayout, PivotRefreshAllButton, PivotTableRibbon } from "@/components/pivot-tables";
-import type { DemoStylePreview } from "@/components/formula-demo-actions";
+import { AgentPanel } from "@/agent/agent-panel";
+import { AgentToggle } from "@/agent/agent-toggle";
+import { useWorkbookChat } from "@/agent/use-workbook-chat";
+import { formulaRequest, worksheetActions } from "@/agent/actions";
 import { HIGHLIGHT_DEMO_RANGES, HIGHLIGHT_DEMO_URL, RangeHighlightDemo } from "@/components/range-highlight-demo";
 import { RibbonButton, RibbonColorButton, RibbonDivider, RibbonGroup, RibbonMenuButton } from "@/components/ribbon";
 import { Badge } from "@/components/ui/badge";
@@ -780,6 +783,7 @@ function DeveloperRibbon() {
 }
 
 function Ribbon({
+  agentToggle,
   onClear,
   onLoadPivotSample,
   onLoadHighlightSample,
@@ -787,6 +791,7 @@ function Ribbon({
   onLoadUrl,
   onOpenFile,
 }: {
+  agentToggle: React.ReactNode;
   onClear: () => void;
   onLoadPivotSample: () => void;
   onLoadHighlightSample: (autoScroll: boolean) => void;
@@ -819,6 +824,7 @@ function Ribbon({
         </div>
         <div className="ms-auto flex shrink-0 items-center">
           <ToggleRow checked={settings.readOnly} label="Read only" onCheckedChange={(value) => settings.set("readOnly", value)} />
+          {agentToggle}
         </div>
       </div>
       <div className="mt-1 flex h-11 items-center overflow-x-auto rounded-lg border bg-background px-2 shadow-xs/5 [scrollbar-width:none]">
@@ -1160,7 +1166,6 @@ export function App() {
   const [settings, setSettings] = React.useState(DEFAULT_SETTINGS);
   const [source, setSource] = React.useState<ViewerSource>(SAMPLE_SOURCE);
   const [isDragActive, setIsDragActive] = React.useState(false);
-  const [stylePreview, setStylePreview] = React.useState<DemoStylePreview | null>(null);
   const initializedSourceRef = React.useRef<ViewerSource>(null);
   const pendingHighlightSampleRef = React.useRef<{ autoScroll: boolean } | null>(null);
   const dragDepthRef = React.useRef(0);
@@ -1171,13 +1176,11 @@ export function App() {
   );
 
   const getCellStyle = React.useCallback<NonNullable<XlsxViewerProps["getCellStyle"]>>(
-    ({ cell, isTableHeader, sheetName }) => {
-      const preview = stylePreview?.sheetName === sheetName ? stylePreview.cells.get(`${cell.row}:${cell.col}`) : undefined;
-      if (preview) return preview;
+    ({ cell, isTableHeader }) => {
       if (!settings.bandedRows || isTableHeader || cell.row % 2 !== 1) return undefined;
       return { backgroundColor: settings.documentDark ? "rgba(63, 178, 122, 0.14)" : "rgba(16, 124, 65, 0.06)" };
     },
-    [settings.bandedRows, settings.documentDark, stylePreview],
+    [settings.bandedRows, settings.documentDark],
   );
 
   const sharedOptions = {
@@ -1196,6 +1199,10 @@ export function App() {
         ? { ...sharedOptions, fileName: source.fileName, src: source.src }
         : sharedOptions,
   );
+
+  const chat = useWorkbookChat(controller, source);
+  const getContextMenuActions: NonNullable<XlsxViewerProps["getContextMenuActions"]> = context =>
+    worksheetActions(context, chat.startAction, !controller.getPivotTableAtCell(context.cell, context.sheetName), chat.running);
 
   React.useEffect(() => {
     if (!source || controller.isLoading) {
@@ -1290,6 +1297,7 @@ export function App() {
           <PivotPlaygroundProvider>
             <TitleBar onOpenFile={openFilePicker} />
             <Ribbon
+              agentToggle={<AgentToggle open={chat.open} onOpenChange={chat.setOpen} running={chat.running} />}
               onClear={() => setSource(null)}
               onLoadPivotSample={loadPivotSample}
               onLoadHighlightSample={loadHighlightSample}
@@ -1298,39 +1306,48 @@ export function App() {
               onOpenFile={openFilePicker}
             />
             <FormulaBar />
-            <PivotPlaygroundLayout>
-              <XlsxViewer
-                allowResizeInReadOnly={settings.allowResizeInReadOnly}
-                className="h-full min-h-0 min-w-0 flex-1"
-                contextMenuClassName="playground-context-menu"
-                emptyState={<EmptyWorkbook onLoadSample={loadSample} onOpenFile={openFilePicker} />}
-                experimentalCanvas={settings.experimentalCanvas}
-                fileTooLargeState={<div className="grid h-full place-items-center text-sm font-medium">File is too large</div>}
-                getCellStyle={getCellStyle}
-                height="100%"
-                highlightClassName={settings.customHighlightStyle ? "playground-range-highlight" : undefined}
-                isDark={settings.documentDark}
-                loadingState={
-                  <div className="flex h-full w-full items-center justify-center text-muted-foreground">
-                    <Spinner className="size-5" />
-                  </div>
-                }
-                readOnly={settings.readOnly}
-                renderCellEditorOverlay={(session) => <FormulaEditorDemo isDark={settings.documentDark} session={session} />}
-                renderChartLoading={() => (
-                  <div className="flex h-full w-full items-center justify-center text-muted-foreground">
-                    <Spinner className="size-5" />
-                  </div>
-                )}
-                contextMenuStyle={{ background: "transparent", border: 0, boxShadow: "none", minWidth: 0, padding: 0 }}
-                renderContextMenu={menu => <FormulaContextMenu menu={menu} controller={controller} onPreview={setStylePreview} />}
-                renderTableHeaderMenu={menu => <WorksheetHeaderMenu menu={menu} />}
-                rounded={false}
-                selectionColor="#107C41"
-                showDefaultToolbar={false}
-                showPivotTableControls={false}
-              />
-            </PivotPlaygroundLayout>
+            <div className="relative flex min-h-0 flex-1">
+              <PivotPlaygroundLayout>
+                <XlsxViewer
+                  allowResizeInReadOnly={settings.allowResizeInReadOnly}
+                  className="h-full min-h-0 min-w-0 flex-1"
+                  contextMenuClassName="playground-context-menu"
+                  emptyState={<EmptyWorkbook onLoadSample={loadSample} onOpenFile={openFilePicker} />}
+                  experimentalCanvas={settings.experimentalCanvas}
+                  fileTooLargeState={<div className="grid h-full place-items-center text-sm font-medium">File is too large</div>}
+                  getCellStyle={getCellStyle}
+                  height="100%"
+                  highlightClassName={settings.customHighlightStyle ? "playground-range-highlight" : undefined}
+                  isDark={settings.documentDark}
+                  loadingState={
+                    <div className="flex h-full w-full items-center justify-center text-muted-foreground">
+                      <Spinner className="size-5" />
+                    </div>
+                  }
+                  readOnly={settings.readOnly}
+                  renderCellEditorOverlay={(session) => <FormulaEditorDemo isDark={settings.documentDark} session={session} disabled={chat.running} onWriteFormula={() => {
+                    const draft = session.getValue();
+                    if (!draft || !session.cancel()) return;
+                    const sheet = session.context.sheetName;
+                    chat.startAction(formulaRequest(sheet, session.context.cell, `to satisfy this request: ${draft}`));
+                  }} />}
+                  renderChartLoading={() => (
+                    <div className="flex h-full w-full items-center justify-center text-muted-foreground">
+                      <Spinner className="size-5" />
+                    </div>
+                  )}
+                  contextMenuStyle={{ background: "transparent", border: 0, boxShadow: "none", minWidth: 0, padding: 0 }}
+                  getContextMenuActions={getContextMenuActions}
+                  renderContextMenu={menu => <FormulaContextMenu menu={menu} />}
+                  renderTableHeaderMenu={menu => <WorksheetHeaderMenu menu={menu} />}
+                  rounded={false}
+                  selectionColor="#107C41"
+                  showDefaultToolbar={false}
+                  showPivotTableControls={false}
+                />
+              </PivotPlaygroundLayout>
+              {chat.open && <AgentPanel chat={chat} available={!!controller.activeSheet && !controller.isLoading} selection={controller.selectedRangeAddress} readOnly={controller.readOnly} />}
+            </div>
             <SheetTabs />
             <StatusBar />
           </PivotPlaygroundProvider>

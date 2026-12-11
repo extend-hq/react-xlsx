@@ -23,7 +23,7 @@ import { applyChartSeriesFormula, buildChartSeriesFormula, refreshChartRenderSou
 import { resolveWorkbookColor, resolveWorkbookFillStyle } from "./colors";
 import { pxToOfficeColumnWidth, pxToSheetColumnWidth, rectToImageAnchor, refreshWorkbookFormControls, resolveContentSheetAxisPixels, resolveWorksheetDefaultColumnWidthPixels, resolveWorksheetDefaultRowHeightPixels, resolveWorksheetMergeMetadata, resolveSheetColumnWidthPixels, resolveRenderedSheetAxisPixels, resolveSheetRowHeightPixels, resizeImageRect, revokeWorkbookImageAssets, updateWorkbookImageAnchor, xlsxAnchorToDukeDrawingAnchor, type WorkbookImageAssets, type WorkbookImageSheetOrigin } from "./images";
 import { safeCalculate, tryRecalculate } from "./safe-calculate";
-import { parseXlsxRange, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from "./range-reference";
+import { cellAddressToA1, parseXlsxRange, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from "./range-reference";
 import { expandHighlightedRange } from "./range-highlight";
 import { getSheetsWasmModule } from "./wasm";
 import { XlsxWorkerClient, type WorkerCellSnapshot } from "./worker-client";
@@ -33,6 +33,7 @@ import type {
   XlsxChartElementSelection,
   XlsxChartsheet,
   XlsxCellAddress,
+  XlsxCellEdit,
   XlsxCellRange,
   XlsxMergeMode,
   XlsxCellStyleColorInput,
@@ -539,22 +540,6 @@ function resolveInheritedCellStyle(sheet: XlsxSheetData | null | undefined, row:
   }
 
   return null;
-}
-
-function columnLabel(col: number): string {
-  let label = "";
-  let nextValue = col;
-
-  while (nextValue >= 0) {
-    label = String.fromCharCode(65 + (nextValue % 26)) + label;
-    nextValue = Math.floor(nextValue / 26) - 1;
-  }
-
-  return label;
-}
-
-function cellAddressToA1(cell: XlsxCellAddress): string {
-  return `${columnLabel(cell.col)}${cell.row + 1}`;
 }
 
 function parseA1CellReference(reference: string): XlsxCellAddress | null {
@@ -1180,6 +1165,21 @@ function cloneCellStyle(style: unknown): unknown {
   }
 }
 
+function writeValue(worksheet: ReturnType<Workbook["getSheet"]>, cell: XlsxCellAddress, value: string, locale: string) {
+  const nextValue = isTextCell(worksheet, cell) ? (value.startsWith("'") ? value.slice(1) : value) : coerceUserEnteredValue(value, locale);
+  worksheet.setCell(cellAddressToA1(cell), nextValue);
+  if (typeof nextValue === "number") applyInputNumberFormat(worksheet, cell, value);
+}
+
+function writeFormula(worksheet: ReturnType<Workbook["getSheet"]>, cell: XlsxCellAddress, formula: string) {
+  if (!formula.trim()) {
+    worksheet.setCell(cellAddressToA1(cell), "");
+  } else {
+    worksheet.setFormula(cellAddressToA1(cell), normalizeFormulaReferences(formula));
+    applyInputNumberFormat(worksheet, cell, formula);
+  }
+}
+
 function applyCellMutationState(
   worksheet: ReturnType<Workbook["getSheet"]>,
   cell: XlsxCellAddress,
@@ -1196,7 +1196,9 @@ function applyCellMutationState(
   if (state.style && typeof state.style === "object") {
     worksheet.setCellStyleAt(cell.row, cell.col, state.style);
   } else {
-    // The cell had no style of its own; drop any number format a paste or edit gave it.
+    if (worksheet.getCellStyleAt(cell.row, cell.col)?.fill?.fillType === "solid") {
+      worksheet.setCellStyleAt(cell.row, cell.col, { fill: { fillType: "none" } });
+    }
     setNumberFormatAt(worksheet, cell.row, cell.col, null);
   }
 }
@@ -3947,9 +3949,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     }
 
     if (locale !== "en-US" && value === getStoredCellDisplayValue(cell)) return;
-    const nextValue = isTextCell(worksheet, cell) ? (value.startsWith("'") ? value.slice(1) : value) : coerceUserEnteredValue(value, locale);
-    worksheet.setCell(cellAddressToA1(cell), nextValue);
-    if (typeof nextValue === "number") applyInputNumberFormat(worksheet, cell, value);
+    writeValue(worksheet, cell, value, locale);
     const after = captureCellMutationState(cell);
     if (!after) {
       return;
@@ -3970,13 +3970,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       return;
     }
 
-    const trimmedFormula = formula.trim();
-    if (!formula.trim()) {
-      worksheet.setCell(cellAddressToA1(cell), "");
-    } else {
-      worksheet.setFormula(cellAddressToA1(cell), normalizeFormulaReferences(formula));
-      applyInputNumberFormat(worksheet, cell, formula);
-    }
+    writeFormula(worksheet, cell, formula);
     const after = captureCellMutationState(cell);
     if (!after) {
       return;
@@ -4006,6 +4000,42 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     refreshWorkbookState(workbook);
     recordCellEditHistory(cell, before, after);
   }, [captureCellMutationState, getActiveWorksheet, readOnly, recordCellEditHistory, refreshWorkbookState, workbook]);
+
+  const applyCellEdits = React.useCallback((sheetName: string, edits: readonly XlsxCellEdit[]) => {
+    const worksheet = getActiveWorksheet();
+    if (readOnly || !workbook || !worksheet || activeSheet?.name !== sheetName || activeTab?.kind !== "sheet") {
+      throw new Error("The target worksheet is no longer editable.");
+    }
+    if (!edits.length) return;
+    const originals = new Map<string, { cell: XlsxCellAddress; before: CellMutationState }>();
+    for (const edit of edits) {
+      const { row, col } = edit.cell;
+      if (!Number.isInteger(row) || row < 0 || row >= XLSX_MAX_ROWS || !Number.isInteger(col) || col < 0 || col >= XLSX_MAX_COLUMNS ||
+          !(["fill", "value", "formula"] as const).includes(edit.kind) ||
+          getPivotTableAtCell(edit.cell) || worksheet.isMergedSecondary(row, col) ||
+          (edit.kind !== "fill" && worksheet.isSpillTarget(row, col)) || (edit.kind === "fill" ? !/^[a-f0-9]{6}$/i.test(edit.color) : typeof edit.text !== "string")) {
+        throw new Error("Invalid or protected target cell.");
+      }
+      const key = cellAddressToA1(edit.cell);
+      if (!originals.has(key)) originals.set(key, { cell: edit.cell, before: captureCellMutationState(edit.cell)! });
+    }
+    try {
+      for (const edit of edits) {
+        if (edit.kind === "fill") worksheet.setCellStyleAt(edit.cell.row, edit.cell.col, { fill: { fillType: "solid", color: { colorType: "rgb", hex: edit.color } } });
+        else if (edit.kind === "formula") writeFormula(worksheet, edit.cell, edit.text);
+        else writeValue(worksheet, edit.cell, edit.text, locale);
+      }
+      const mutations = Array.from(originals.values(), entry => ({ ...entry, after: captureCellMutationState(entry.cell)! }));
+      maybeRecalculateWorkbook(workbook);
+      refreshWorkbookState(workbook);
+      recordRangeEditHistory(mutations, selectionRanges, activeCell);
+    } catch (error) {
+      for (const { cell, before } of originals.values()) applyCellMutationState(worksheet, cell, before);
+      maybeRecalculateWorkbook(workbook);
+      refreshWorkbookState(workbook);
+      throw error;
+    }
+  }, [activeCell, activeSheet, activeTab, captureCellMutationState, getActiveWorksheet, getPivotTableAtCell, locale, maybeRecalculateWorkbook, readOnly, recordRangeEditHistory, refreshWorkbookState, selectionRanges, workbook]);
 
   const setCellStyles = React.useCallback((updates: ReadonlyArray<{ cell: XlsxCellAddress; style: XlsxCellStyleInput }>) => {
     const worksheet = getActiveWorksheet();
@@ -4828,6 +4858,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       resizeRow,
       setCellFormula,
       setCellStyle,
+      applyCellEdits,
       setCellStyles,
       setCellValue,
       setRangeStyle,
@@ -4983,6 +5014,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       resizeRow,
       setCellFormula,
       setCellStyle,
+      applyCellEdits,
       setCellStyles,
       setCellValue,
       setRangeStyle,
