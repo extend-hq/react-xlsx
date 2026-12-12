@@ -1,4 +1,4 @@
-import { parseXlsxRange } from "./range-reference";
+import { parseXlsxRange } from "./range-reference.ts";
 import type { XlsxParsedRange } from "./types";
 
 const REFERENCE_COLORS = ["#3472c9", "#c53645", "#9b4dbb", "#258447", "#b97812", "#16858e"];

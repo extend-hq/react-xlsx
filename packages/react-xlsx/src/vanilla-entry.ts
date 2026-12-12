@@ -112,6 +112,8 @@ export type {
   XlsxDisplayedCellFormatter,
   XlsxCopyOptions,
   XlsxContextMenuAction,
+  XlsxCustomMenuAction,
+  XlsxCellEdit,
   XlsxContextMenuContext,
   XlsxViewerEditing,
   XlsxViewerTables,

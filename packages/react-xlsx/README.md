@@ -141,8 +141,9 @@ You can also call `initWasm()` (optionally with a source) ahead of time to warm 
 
 ## Main Entry Points
 
-The package provides a vanilla JavaScript entry point and three levels of React API:
+The package provides JavaScript, React and agent APIs.
 
+- `@extend-ai/react-xlsx/agent` exports typed sessions, workbook tools and proposal review.
 - `@extend-ai/react-xlsx/vanilla` exports `createXlsxViewer`, the `XlsxViewer` instance class, and utilities for JavaScript applications.
 
 `@extend-ai/react-xlsx` exports:
@@ -753,6 +754,120 @@ Try the experimental editor with cell formatting, formulas, undo/redo, and expor
 
 [![XLSX editor with formatting controls and a styled worksheet](https://raw.githubusercontent.com/extend-hq/react-xlsx/main/docs/readme-assets/extend-ui-xlsx-editor.png)](https://www.extend.ai/ui/docs/components/xlsx-editor)
 
+## Workbook agent
+
+Import the provider-independent SDK from `@extend-ai/react-xlsx/agent`. Create one agent per model turn. Pass its instructions to your system prompt and its selection context alongside the user’s message. The package accepts any harness that can call JavaScript functions.
+
+```ts
+import { createXlsxAgent, getXlsxEditorStore } from "@extend-ai/react-xlsx/agent";
+import type { XlsxViewerController } from "@extend-ai/react-xlsx";
+
+function startTurn(current: () => XlsxViewerController, signal: AbortSignal) {
+  const store = getXlsxEditorStore(current);
+  return createXlsxAgent(store, { edits: "propose", signal });
+}
+
+const agent = startTurn(getCurrentController, abortController.signal);
+const { tools } = agent.listTools();
+const context = agent.getContext();
+const result = await agent.callTool(toolName, input, toolCallId);
+```
+
+Supply a getter for the latest controller. React integrations can read it from a ref updated after each render. Vanilla integrations can use the viewer’s `getController()` once a workbook has loaded. You can also implement `XlsxWorkbookStore` directly. Its `identity` identifies the open workbook, its `revision` advances on edits, and its `apply` commits a batch atomically.
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `xlsx_read` | Optional worksheet name, A1 range, continuation offset | Cell addresses, displayed values, formulas and available RGB fills and number formats |
+| `xlsx_find` | Query and optional worksheet, range and offset | Matching values or formulas, ignoring case, with the searched range and scanned cell count |
+| `xlsx_edit` | Ordered `ops` array with an `op` and `sheet` per item | Indexed results and refusals, applied and proposed counts, cell values and formulas before and after |
+| `xlsx_select` | A1 range on the active sheet | Selects and scrolls to the range when the store supports navigation |
+| `xlsx_inspect` | Optional sheet and range of up to 128 cells | Used range, sheets, names, merges, frozen panes, tables, charts, pivots, rules and validations. A range adds displayed values, styles, dimensions and formula references. |
+
+### Combine worksheet operations
+
+The model uses one edit tool. Call `agent.session.apply(ops)` for the equivalent typed API. The exported `XlsxOp` union describes each operation and its fields. The lower-level `session.edit` and `session.command` primitives remain available.
+
+```ts
+const agent = createXlsxAgent(store, {
+  edits: "propose",
+  operations: ["createSheet", "setValue", "setFormula", "formatRange"],
+  turnId,
+});
+const report = await agent.session.apply([
+  { op: "createSheet", sheet: "Summary" },
+  { op: "setValue", sheet: "Summary", address: "A1", value: "Total" },
+  { op: "setFormula", sheet: "Summary", address: "B1", formula: "=SUM(Data!B2:B20)" },
+  { op: "formatRange", sheet: "Summary", range: "A1:B1", style: { bold: true } },
+]);
+if (!report.refused.length) {
+  const preview = await agent.session.read({ sheet: "Summary", range: "A1:B1" });
+  await agent.getProposal()?.accept();
+}
+```
+
+| Scope | Operations |
+| --- | --- |
+| Cells | `setValue`, `setFormula`, `setFill`, `setNumberFormat` |
+| Ranges | `copyRange`, `moveRange`, `autofill`, `clearRange`, `trim`, `uppercase`, `lowercase`, `replaceText` |
+| Formatting | `formatRange`, `addConditionalFormat`, `clearConditionalFormat` |
+| Layout | `insertRows`, `deleteRows`, `insertColumns`, `deleteColumns`, `setRowHeight`, `setColumnWidth`, `mergeCells`, `unmergeCells`, `freezePanes`, `unfreezePanes` |
+| Worksheets | `createSheet`, `renameSheet`, `deleteSheet` |
+| Tables | `createTable`, `sortTable`, `filterTable`, `clearTableFilter`, `removeTable` |
+| Charts | `createChart`, `updateChart`, `removeChart` |
+| Pivot tables | `createPivot`, `updatePivot`, `refreshPivot`, `removePivot` |
+| Validation | `setValidation`, `clearValidation` |
+
+Use `operations` to limit the schema, tool description and execution to specific `XlsxOpName` values. An empty list or read-only session removes the edit tool. Set `allowCommand` for additional command checks. Setting `allowEdit` limits writes to permitted cell edits on the active sheet. Custom stores can supply `inspect` for metadata, `applyOperations` for atomic commands and `createPreview` for an isolated, disposable working copy. Both command methods are needed for model-driven workbook commands. Without a preview store, simple cell previews overlay the requested inputs and leave calculated formula values blank.
+
+Each `xlsx_edit` call accepts 1–256 ordered operations. Review `results` and `refused` by their zero-based input indices. Independent valid operations can succeed alongside refusals. A failed creation blocks dependent edits to the named sheet or object in that batch. The accepted subset commits together. Harnesses that refresh tool definitions between calls can pass `agent.toolsForRetry(result)` to the next step. After one operation type is refused, this shows only its fields and requirements in the edit schema. Execution retains the host’s original permissions. Other results restore the full list. In direct mode, pass a shared `turnId` to group consecutive edits. Use a proposal to review a whole turn before committing anything.
+
+To remove direct cell backgrounds, use `setFill` with `fill: "none"` or `formatRange` with `style: { fill: "none" }`. This preserves other styles and conditional formatting. Use `xlsx_inspect` on the affected range before and after editing to verify the selected proposal or committed formatting.
+
+Use unqualified A1 references and specify the worksheet separately. Command ranges are bounded to 100,000 cells. Autofill repeats the source pattern and translates relative cell references. For cross-sheet moves use copy followed by clear. Structural shifts reject layouts with tables, drawings, grouped formulas or affected pivots that cannot be shifted safely. Conditional formatting and validation removal target matching ranges. Check each pivot’s `unsupportedFeatures` in `xlsx_inspect` before requesting changes. Workbooks with linked controls may restrict pivot updates and refreshes. Updating a chart rebuilds its definition and may reset custom styling. Keep originals for unsupported features, signed workbooks and complex workbook dependencies.
+
+Reads default to the active worksheet’s used range. Supply the returned `nextOffset` with the same arguments to continue. Use `agent.tools` for directly executable tools or `listTools()` and `callTool()` for a transport. A tool-call ID makes retries idempotent within the turn. For typed operations, `createXlsxSession(store, options)` exposes `read`, `find`, `inspect`, `apply`, `edit` and `command`. Wrap that session with `createXlsxTools(session)` to expose it to a harness.
+
+### Stream edits
+
+Pass the harness’s `tool-start`, `tool-input-delta`, `tool-input`, `tool-result` and `tool-abandoned` events to `agent.stream.handle(event)`. Subscribe with `agent.stream.subscribe(listener)` and render `agent.stream.getWriting()`. A partial cell input appears only after its target is complete. The viewer’s `getCellPreview` and `getCellStyle` can show draft text and fills without changing workbook data. The harness still executes the final tool call exactly once. Call `agent.stream.settle()` in a `finally` block to clear any remaining drafts.
+
+Use a fresh ID for each new call. Retrying a completed ID returns the cached result. After `tool-abandoned`, the same ID cannot start an edit. Calling `settle()` closes the turn to further calls.
+
+### Review changes
+
+With `edits: "propose"`, the agent accumulates up to 1,024 changes, including up to 64 workbook commands. Read, find and inspect default to the selected changes in the open proposal. The result’s `view` identifies `proposed` or `committed`. Request `view: "committed"` to see saved data or `view: "proposed"` to require a current preview. Exports always use the committed workbook. To answer follow-up questions, pass the current open review as `previewProposal` on a new turn. New writes start a separate proposal. Repeated edits to a cell’s contents replace the earlier suggestion. Fill and number format changes can be accepted separately.
+
+Pass `onProposal` to receive the review as soon as the first batch arrives, or call `agent.getProposal()` after the turn. Use `proposal.subscribe(listener)` and `proposal.getSnapshot()` for before and after values, selected indices and status. Custom stores can provide `inspectCell` to supply the original values. Call `setSelected(index, false)` to exclude an edit, then `await proposal.accept()` to apply the selection in one undo step. An explicit `await proposal.accept({ only: [0, 2] })` overrides the checkboxes. Indices are zero-based and each edit runs once in its original order. Empty or invalid selections raise an error without committing any changes. Call `proposal.discard()` to reject everything. Acceptance checks the workbook identity, revision, active sheet and edit permissions. If a required operation is excluded, acceptance can fail. The proposal stays open and the workbook stays unchanged.
+
+React hosts can import `XlsxProposalReview` from `@extend-ai/react-xlsx` and pass a proposal, an optional `readOnly` flag, and an optional `renderReview` callback for custom controls. Disable acceptance until the turn finishes if the model can issue additional calls.
+
+### Edit workbook bytes
+
+In Node, open a workbook once and create one agent per turn. The package loads its bundled spreadsheet runtime without a browser, React or a model provider.
+
+```ts
+import { createXlsxAgent, openXlsxAgentWorkbook } from "@extend-ai/react-xlsx/agent";
+
+async function updateWorkbook(input: Uint8Array) {
+  const store = await openXlsxAgentWorkbook(input);
+  try {
+    const agent = createXlsxAgent(store, { turnId: "totals" });
+    const sheet = store.getState().activeSheet!;
+    agent.session.edit(sheet, [
+      { address: "B5", kind: "formula", text: "=SUM(B2:B4)" },
+      { address: "B5", kind: "numberFormat", text: "0.00" },
+    ]);
+    return await store.getXlsxBytes();
+  } finally {
+    store.dispose();
+  }
+}
+```
+
+Choose the target with `store.setActiveSheet(name)` before starting a turn. Use `session.getRevision()`, `session.subscribe?.(listener)`, `session.undo?.()` and `session.redo?.()` to integrate workbook history. The editor and headless store preserve the original XLSX package for agent cell edits. Unchanged workbooks and fully undone edits return the original bytes. Edits patch worksheet cells and their dependent formula caches, and append styles when required. Other parts, including custom XML, legacy VML, comments, drawings and printer settings, stay in the package. Agent workbook commands also patch workbook parts and reload the result. Manual editor operations outside these paths can still use the full serializer.
+
+The playground loads the selected harness on demand and sends requests to the configured provider or custom API address. API keys stay in page memory and clear on reload. Stopping a turn discards pending edits. Formula and heatmap actions always open review. Clippy also requires review if any operation in the turn was refused, even when automatic editing is enabled. Click a cell address to visit it, uncheck changes to exclude them, or turn off **Follow edits** in settings to keep your current selection. Clippy offers Undo only while that turn is the latest undo step. Review cards show the workbook decision. Each follow-up includes a bounded summary of recent edit decisions in the same model conversation, with skipped changes and current cell values.
+
 ## Context Menus
 
 Right-click a chart, image, worksheet cell, row header, column header, or the top-left corner to open the context menu. Right-clicking inside a selection preserves the range. Shift+F10 or the context-menu key opens it at the active cell; arrow keys navigate and Escape dismisses it.
@@ -764,6 +879,19 @@ Row and column headers have their own menus. In editing mode they offer Cut, Cop
 Chart and image menus start with Undo and Redo, followed by a separator. Drawing Cut and Copy are not offered; copying worksheet cells remains supported. Bring to Front and Send to Back contain the one-step layer commands. Charts also have a nested Change Chart Type menu, grouped by family; options that require a different series count are disabled. Drawing positions, sizes, layer order, and chart types participate in undo/redo and are preserved by `download()` and `exportXlsx()`.
 
 Pasting drawings from Excel uses browser clipboard APIs and places their top-left corner at the active cell. See [Pasting from Excel](#pasting-from-excel) for supported representations and browser requirements. The controller, `useXlsxViewerCharts()`, and `useXlsxViewerImages()` expose `pasteDrawingFromClipboard()`, `arrangeDrawing(kind, id, order)`, and `changeChartType(id, type)`.
+
+Supply `getContextMenuActions` to add commands to the built-in or custom-rendered menu. Each command has a unique ID, label, optional disabled state and callback. The callback receives the clicked context and a signal that aborts when the menu closes. Use the captured context when starting an assistant request.
+
+```tsx
+<XlsxViewer
+  controller={controller}
+  getContextMenuActions={context => context.kind === "cell" ? [{
+    id: "explain",
+    label: "Explain selection",
+    run: target => openAssistant({ sheet: target.sheetName, range: target.selection }),
+  }] : []}
+/>
+```
 
 Customize the existing menu with `contextMenuClassName`, `contextMenuStyle`, and CSS variables, or replace its contents with `renderContextMenu`:
 

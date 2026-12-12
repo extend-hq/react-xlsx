@@ -10,6 +10,7 @@ import type {
   XlsxCellAddress,
   XlsxChart,
   XlsxContextMenuAction,
+  XlsxCustomMenuAction,
   XlsxContextMenuActionId,
   XlsxContextMenuContext,
   XlsxHiddenRangeMarkerRenderProps,
@@ -112,6 +113,7 @@ export interface XlsxVanillaViewerOptions extends UseXlsxViewerControllerOptions
   onFormControlChange?: (event: XlsxFormControlChangeEvent) => void;
   renderChartLoading?: (props: XlsxVanillaChartLoadingRenderProps) => XlsxVanillaContent;
   renderHiddenRangeMarker?: (props: XlsxVanillaHiddenRangeMarkerRenderProps) => XlsxVanillaContent;
+  getContextMenuActions?: (context: XlsxContextMenuContext) => readonly XlsxCustomMenuAction[];
   renderContextMenu?: (props: XlsxVanillaContextMenuRenderProps) => XlsxVanillaContent;
   enableContextMenu?: boolean;
   contextMenuClassName?: string;

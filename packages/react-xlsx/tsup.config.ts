@@ -37,17 +37,24 @@ export default defineConfig([
   },
   {
     clean: false,
-    dts: true,
-    entry: ["src/index.ts"],
+    dts: { entry: { index: "src/index.ts" }, resolve: ["@extend-ai/agent-core"] },
+    entry: { index: "src/index.ts", agent: "src/agent/index.ts" },
     esbuildPlugins: [sharedCorePlugin()],
     external: [...external, "@extend-ai/react-xlsx/vanilla", "@extend-ai/react-xlsx/internal"],
     format: ["esm", "cjs"],
-    noExternal: [...officeCharts, ...virtualizer],
+    noExternal: [...officeCharts, ...virtualizer, "@extend-ai/agent-core"],
     loader: { ".woff2": "dataurl" },
     shims: true,
     skipNodeModulesBundle: true,
     splitting: true,
     sourcemap: true
+  },
+  {
+    clean: false,
+    // Keep the headless declarations independent of React types.
+    entry: { agent: "src/agent/index.ts" },
+    format: ["esm", "cjs"],
+    dts: { only: true, resolve: ["@extend-ai/agent-core"] },
   },
   {
     clean: false,

@@ -6,16 +6,40 @@ import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { App } from "./App";
 import "./index.css";
+import { Skin, initialSkin, type SkinName } from "./skins/skin";
 
 setWasmSource("/duke_sheets_wasm_bg.wasm");
 
-createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <ThemeProvider attribute="class" defaultTheme="light" disableTransitionOnChange enableSystem={false}>
+function Playground() {
+  const [name, setName] = React.useState(initialSkin);
+  function changeSkin(next: SkinName) {
+    const url = new URL(window.location.href);
+    if (next === "default") url.searchParams.delete("skin");
+    else url.searchParams.set("skin", next);
+    window.history.replaceState(window.history.state, "", url);
+    setName(next);
+  }
+
+  return (
+    <ThemeProvider
+      attribute="class"
+      defaultTheme="light"
+      forcedTheme={name === "default" ? undefined : "light"}
+      disableTransitionOnChange
+      enableSystem={false}
+    >
       <TooltipProvider delay={400}>
-        <App />
+        <Skin name={name} onNameChange={changeSkin}>
+          <App />
+        </Skin>
       </TooltipProvider>
       <Analytics />
     </ThemeProvider>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>
+    <Playground />
   </React.StrictMode>
 );

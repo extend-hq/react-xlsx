@@ -1232,6 +1232,15 @@ export interface XlsxViewerLayout {
 }
 
 export interface XlsxViewerController extends XlsxViewerPivots, XlsxViewerLayout {
+  /** Applies a batch to the named active sheet as one undo step. */
+  readonly workbookIdentity: object;
+  applyWorkbookOperations(operations: readonly import("./agent/commands").XlsxAgentOperation[], turnId?: string, signal?: AbortSignal): Promise<void>;
+  applyCellEdits(sheetName: string, edits: readonly XlsxCellEdit[], turnId?: string): void;
+  readonly undoTurnId?: string;
+  readonly redoTurnId?: string;
+  subscribeToRevision(listener: () => void): () => void;
+  readonly revealCell?: XlsxCellAddress;
+  revealRange(range: XlsxCellRange): void;
   activeCell: XlsxCellAddress | null;
   activeCellAddress: string | null;
   activeSheet: XlsxSheetData | null;
@@ -1473,7 +1482,20 @@ export interface XlsxViewerZoom {
   zoomScale: number;
 }
 
+export interface XlsxCustomMenuAction {
+  id: string;
+  label: string;
+  disabled?: boolean;
+  run(context: XlsxContextMenuContext, signal: AbortSignal): void | Promise<void>;
+}
+
+export type XlsxCellEdit = { cell: XlsxCellAddress } & (
+  | { kind: "value" | "formula" | "numberFormat"; text: string }
+  | { kind: "fill"; color: string }
+);
+
 export type XlsxContextMenuActionId =
+  | `custom:${string}`
   | "bringToFront" | "bringForward" | "sendBackward" | "sendToBack"
   | "arrange" | "changeChartType"
   | `chartType:${string}` | `chartFamily:${string}`
@@ -1927,6 +1949,8 @@ export interface XlsxViewerProps extends UseXlsxViewerControllerOptions {
   errorState?: React.ReactNode | ((error: Error) => React.ReactNode);
   /** Content shown when `maxFileSizeBytes` rejects a file. */
   fileTooLargeState?: React.ReactNode | ((props: XlsxFileTooLargeRenderProps) => React.ReactNode);
+  /** Transient grid text. Leaves the workbook, clipboard and editor input unchanged. */
+  getCellPreview?: (cell: XlsxCellAddress, sheetName: string) => string | undefined;
   /**
    * Returns extra CSS style overrides for an individual cell. Called for every rendered cell
    * with the cell's address, sheet, resolved style, and contextual flags. Return `undefined`
@@ -1985,6 +2009,8 @@ export interface XlsxViewerProps extends UseXlsxViewerControllerOptions {
   experimentalOfficeCharts?: OfficeCharts;
   /** Replaces the loading placeholder for chart metadata, chart rendering code, and map geometry. */
   renderChartLoading?: (props: XlsxChartLoadingRenderProps) => React.ReactNode;
+  /** Adds host-defined commands to the menu for the current target. */
+  getContextMenuActions?: (context: XlsxContextMenuContext) => readonly XlsxCustomMenuAction[];
   /** Replaces menu contents. Use runAction for built-in commands and closeMenu after custom commands. */
   renderContextMenu?: (props: XlsxContextMenuRenderProps) => React.ReactNode;
   /** Replaces the header marker for a contiguous hidden range. Return null to omit it. */

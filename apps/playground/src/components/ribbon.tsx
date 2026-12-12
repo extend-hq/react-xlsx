@@ -174,6 +174,7 @@ function Swatch({ color, onPick, selected }: { color: string; onPick: (color: st
   return (
     <button
       aria-label={color}
+      data-glass-pick=""
       className={cn(
         "size-4 rounded-[2px] border border-black/10 outline-none transition-transform hover:scale-125 hover:ring-1 hover:ring-foreground/40 focus-visible:ring-2 focus-visible:ring-ring",
         selected && "ring-2 ring-brand ring-offset-1",

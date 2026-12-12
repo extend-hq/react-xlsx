@@ -110,7 +110,7 @@ class ParsedNode {
   getAttributeNS(namespace: string | null, localName: string) {
     return this.attributes.find(attribute => attribute.namespaceURI === namespace && attribute.localName === localName)?.value ?? null;
   }
-  setAttribute(name: string, value: string) { this.attributeValues.set(name, String(value)); }
+  setAttribute(name: string, value: string) { if(this.attributeValues.get(name)!==String(value))this.ownerDocument.version++; this.attributeValues.set(name, String(value)); }
   setAttributeNS(namespace: string | null, name: string, value: string) {
     this.setAttribute(name, value);
     const prefix = name.includes(":") ? name.split(":")[0] : null;
@@ -118,7 +118,7 @@ class ParsedNode {
       this.setAttribute(`xmlns:${prefix}`, namespace);
     }
   }
-  removeAttribute(name: string) { this.attributeValues.delete(name); }
+  removeAttribute(name: string) { if(this.attributeValues.delete(name))this.ownerDocument.version++; }
   appendChild<T extends ParsedNode>(node: T): T {
     node.remove(); node.parentNode = this; this.childNodes.push(node); this.ownerDocument.version++; return node;
   }
