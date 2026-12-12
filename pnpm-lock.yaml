@@ -185,8 +185,8 @@ importers:
         version: 19.2.4(react@19.2.4)
     devDependencies:
       '@extend-ai/agent-core':
-        specifier: github:extend-hq/duke-office#5610f25c516b814c0ae9fdb0e6208cf2a620af93&path:packages/agent-core
-        version: https://codeload.github.com/extend-hq/duke-office/tar.gz/5610f25c516b814c0ae9fdb0e6208cf2a620af93#path:packages/agent-core
+        specifier: https://github.com/extend-hq/duke-office/releases/download/agent-core-v0.1.0/extend-ai-agent-core-0.1.0.tgz
+        version: https://github.com/extend-hq/duke-office/releases/download/agent-core-v0.1.0/extend-ai-agent-core-0.1.0.tgz
       '@extend-ai/duke-office-charts':
         specifier: https://github.com/extend-hq/duke-office/releases/download/charts-browser-v0.3.12/extend-ai-duke-office-charts-0.3.12.tgz
         version: https://github.com/extend-hq/duke-office/releases/download/charts-browser-v0.3.12/extend-ai-duke-office-charts-0.3.12.tgz
@@ -791,8 +791,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@extend-ai/agent-core@https://codeload.github.com/extend-hq/duke-office/tar.gz/5610f25c516b814c0ae9fdb0e6208cf2a620af93#path:packages/agent-core':
-    resolution: {path: packages/agent-core, tarball: https://codeload.github.com/extend-hq/duke-office/tar.gz/5610f25c516b814c0ae9fdb0e6208cf2a620af93}
+  '@extend-ai/agent-core@https://github.com/extend-hq/duke-office/releases/download/agent-core-v0.1.0/extend-ai-agent-core-0.1.0.tgz':
+    resolution: {integrity: sha512-kkg9EcqTzQzAMa5mPjQ524KntuEh9NM3jxyppinzVR3WWobNLuWyE4Sc3i4W+vOm40T2fpqCbbbza6NK+DPnjw==, tarball: https://github.com/extend-hq/duke-office/releases/download/agent-core-v0.1.0/extend-ai-agent-core-0.1.0.tgz}
     version: 0.1.0
 
   '@extend-ai/duke-office-charts@https://github.com/extend-hq/duke-office/releases/download/charts-browser-v0.3.12/extend-ai-duke-office-charts-0.3.12.tgz':
@@ -5068,7 +5068,7 @@ snapshots:
   '@esbuild/win32-x64@0.27.5':
     optional: true
 
-  '@extend-ai/agent-core@https://codeload.github.com/extend-hq/duke-office/tar.gz/5610f25c516b814c0ae9fdb0e6208cf2a620af93#path:packages/agent-core': {}
+  '@extend-ai/agent-core@https://github.com/extend-hq/duke-office/releases/download/agent-core-v0.1.0/extend-ai-agent-core-0.1.0.tgz': {}
 
   '@extend-ai/duke-office-charts@https://github.com/extend-hq/duke-office/releases/download/charts-browser-v0.3.12/extend-ai-duke-office-charts-0.3.12.tgz': {}
 

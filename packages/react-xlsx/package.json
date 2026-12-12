@@ -84,7 +84,7 @@
     "clean": "rm -rf dist"
   },
   "devDependencies": {
-    "@extend-ai/agent-core": "github:extend-hq/duke-office#5610f25c516b814c0ae9fdb0e6208cf2a620af93&path:packages/agent-core",
+    "@extend-ai/agent-core": "https://github.com/extend-hq/duke-office/releases/download/agent-core-v0.1.0/extend-ai-agent-core-0.1.0.tgz",
     "@tanstack/react-virtual": "^3.13.23",
     "preact": "^10.29.8",
     "@extend-ai/office-fonts": "https://github.com/extend-hq/duke-office/releases/download/office-fonts-v0.2.1/extend-ai-office-fonts-0.2.1.tgz",
