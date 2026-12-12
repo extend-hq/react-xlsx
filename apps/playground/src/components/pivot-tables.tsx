@@ -86,7 +86,7 @@ export function PivotPlaygroundLayout({ children }: { children: React.ReactNode 
   const wide = useMediaQuery("(min-width: 800px)");
   const width = React.useRef(400);
   const height = React.useRef(360);
-  return <main className="relative flex min-h-0 min-w-0 flex-1 bg-background">
+  return <div className="relative flex min-h-0 min-w-0 flex-1 bg-background">
     <Group className="h-full min-h-0 w-full min-w-0" orientation={wide ? "horizontal" : "vertical"}>
       <Panel className="h-full min-h-0 min-w-0" defaultSize="70%" id="pivot-workbook" minSize={wide ? 300 : 80}>
         {children}
@@ -100,7 +100,7 @@ export function PivotPlaygroundLayout({ children }: { children: React.ReactNode 
         </Panel>
       </> : null}
     </Group>
-  </main>;
+  </div>;
 }
 
 export function InsertPivotButton() {
