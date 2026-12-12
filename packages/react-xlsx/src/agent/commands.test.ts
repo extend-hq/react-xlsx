@@ -630,7 +630,7 @@ test("streamed text waits for complete targets and cannot commit, including on c
     allowEdit: (_, op) => op.cell.col === 0,
   });
   const live = a.stream;
-  const id = "one";
+  let id = "partial";
   const args = { ops: [{ op: "setValue", sheet, address: "A12", value: "ab✶" }] };
   live.handle({ type: "tool-start", name: "xlsx_edit", id });
   live.handle({
@@ -641,6 +641,9 @@ test("streamed text waits for complete targets and cannot commit, including on c
   live.flush();
   assert.equal(live.getWriting().length, 0);
   live.handle({ type: "tool-abandoned", id });
+  assert.equal((await a.callTool("xlsx_edit", args, id)).isError, true);
+  assert.equal(a.getProposal(), undefined);
+  id = "unicode";
   live.handle({ type: "tool-start", name: "xlsx_edit", id });
   live.handle({ type: "tool-input-delta", id, delta: JSON.stringify(args).split("✶")[0] + "\\u27" });
   live.flush();
@@ -651,10 +654,11 @@ test("streamed text waits for complete targets and cannot commit, including on c
   assert.equal(a.getProposal(), undefined);
   live.handle({ type: "tool-abandoned", id });
   assert.equal(live.getWriting().length, 0);
+  id = "denied";
   live.handle({ type: "tool-start", name: "xlsx_edit", id });
   live.handle({ type: "tool-input", id, input: { ops: [{ ...args.ops[0], address: "B3" }] } });
   assert.equal(live.getWriting().length, 0);
-  live.settle();
+  id = "complete";
   const [r, again, read] = await Promise.all([
     a.callTool("xlsx_edit", args, id),
     a.callTool("xlsx_edit", args, id),
@@ -664,6 +668,9 @@ test("streamed text waits for complete targets and cannot commit, including on c
   assert.equal(read.structuredContent?.view, "proposed");
   assert.equal(a.getProposal()?.edits.length, 1);
   a.getProposal()!.discard();
+  live.settle();
+  assert.equal((await a.callTool("xlsx_edit", args, "late")).isError, true);
+  assert.equal(a.getProposal(), undefined);
   assert.deepEqual(await store.getXlsxBytes(), input);
 });
 

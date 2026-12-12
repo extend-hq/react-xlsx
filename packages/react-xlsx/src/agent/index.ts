@@ -1,4 +1,4 @@
-import { bindAgentTools } from "@extend-ai/agent-core";
+import { createToolTurn, type AgentToolStreamEvent } from "@extend-ai/agent-core";
 import { createLiveEdits } from "./live-edit.ts";
 export * from "./live-edit.ts";
 export type { XlsxEditResult, XlsxEditRefusal } from "./batch.ts";
@@ -118,10 +118,12 @@ export function createXlsxTools(session: XlsxSession, turnId?: string) {
       },
     });
   let queue: Promise<unknown> = Promise.resolve();
-  const bound = bindAgentTools(definitions, (tool, input, context) => {
+  const turn = createToolTurn();
+  const live = createLiveEdits(session);
+  const bound = turn.bind(definitions, (tool, input, context) => {
     const run = queue.then(() => {
       session.assertCurrent();
-      return tool.execute(input, { ...context, turnId: turnId ?? context.turnId });
+      return turn.cancellation(context.toolCallId) ?? tool.execute(input, { ...context, turnId: turnId ?? context.turnId });
     });
     queue = run.catch(() => undefined);
     return run;
@@ -129,7 +131,16 @@ export function createXlsxTools(session: XlsxSession, turnId?: string) {
   const { tools } = bound;
   return {
     ...bound,
-    stream: createLiveEdits(session),
+    stream: {
+      ...live,
+      handle(event: AgentToolStreamEvent) {
+        if (turn.observe(event)) live.handle(event);
+      },
+      settle() {
+        turn.settle();
+        live.settle();
+      },
+    },
     toolsForRetry(result: AgentToolResult) {
       const refused = result.structuredContent?.refused;
       if (!Array.isArray(refused) || !refused.length) return tools;

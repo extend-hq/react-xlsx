@@ -831,6 +831,8 @@ Reads default to the active worksheet’s used range. Supply the returned `nextO
 
 Pass the harness’s `tool-start`, `tool-input-delta`, `tool-input`, `tool-result` and `tool-abandoned` events to `agent.stream.handle(event)`. Subscribe with `agent.stream.subscribe(listener)` and render `agent.stream.getWriting()`. A partial cell input appears only after its target is complete. The viewer’s `getCellPreview` and `getCellStyle` can show draft text and fills without changing workbook data. The harness still executes the final tool call exactly once. Call `agent.stream.settle()` in a `finally` block to clear any remaining drafts.
 
+Use a fresh ID for each new call. Retrying a completed ID returns the cached result. After `tool-abandoned`, the same ID cannot start an edit. Calling `settle()` closes the turn to further calls.
+
 ### Review changes
 
 With `edits: "propose"`, the agent accumulates up to 1,024 changes, including up to 64 workbook commands. Read, find and inspect default to the selected changes in the open proposal. The result’s `view` identifies `proposed` or `committed`. Request `view: "committed"` to see saved data or `view: "proposed"` to require a current preview. Exports always use the committed workbook. To answer follow-up questions, pass the current open review as `previewProposal` on a new turn. New writes start a separate proposal. Repeated edits to a cell’s contents replace the earlier suggestion. Fill and number format changes can be accepted separately.

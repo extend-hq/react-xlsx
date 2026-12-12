@@ -167,6 +167,25 @@ test("a review tracks replacements and applies only the selected properties once
   assert.equal(agent.getProposal(), undefined);
 });
 
+test("late, abandoned and externally completed calls cannot write cells", async () => {
+  const { store, commits } = fixture();
+  const agent = createXlsxAgent(store);
+  const start = (id: string) => agent.stream.handle({ type: "tool-start", name: "xlsx_edit", id });
+  start("late");
+  agent.stream.handle({ type: "tool-abandoned", id: "late" });
+  start("late");
+  assert.equal((await agent.callTool("xlsx_edit", edit, "late")).isError, true);
+  const queued = agent.callTool("xlsx_edit", edit, "queued");
+  agent.stream.handle({ type: "tool-abandoned", id: "queued" });
+  assert.equal((await queued).isError, true);
+  const result = { content: [{ type: "text" as const, text: "Done" }] };
+  agent.stream.handle({ type: "tool-result", id: "handled", result });
+  assert.deepEqual(await agent.callTool("xlsx_edit", edit, "handled"), result);
+  assert.equal(commits.length, 0);
+  await agent.callTool("xlsx_edit", edit, "fresh");
+  assert.equal(commits.length, 1);
+});
+
 test("empty and invalid review selections do not commit a partial edit", async () => {
   const { store, commits } = fixture();
   const agent = createXlsxAgent(store, { edits: "propose" });
