@@ -155,7 +155,7 @@ const fields = {
     ...commands.xlsx_table.properties.values,
     description: "List validation and table filter choices only.",
   },
-  fill: { ...text, description: "Six RGB hex digits." },
+  fill: { ...text, description: "Six RGB hex digits for a color." },
   validationType: {
     ...text,
     enum: commands.xlsx_validate.properties.action.enum.filter((x) => x !== "clear"),
@@ -163,15 +163,17 @@ const fields = {
   tableStyle: text,
   style: {
     type: "object",
-    description: "Use bold, italic, font, size, color, fill, borders, alignment or number format here.",
+    description:
+      "Use bold, italic, font, size, color, fill, borders, alignment or number format here. Set fill to 'none' to remove direct fills.",
     additionalProperties: false,
     properties: Object.fromEntries(styleFields.map((k) => [k, commands.xlsx_format.properties[k]])),
   },
 } satisfies Record<string, JsonSchema>;
 const hints: Partial<Record<XlsxOpName, string>> = {
   setFormula: "Start with =.",
-  setFill: "Background color only. Supply six RGB digits.",
-  formatRange: "For bold, set style.bold to true. Colors are six RGB digits.",
+  setFill: "Background color only. Supply six RGB digits or 'none' to remove the fill.",
+  formatRange:
+    "Set only the requested style fields. False clears a flag. Use six RGB digits for colors or set style.fill to 'none' to clear mixed fills.",
   autofill: "Repeat range across target with relative formulas.",
   freezePanes: "Freeze above and left of range.",
   createChart:
@@ -229,8 +231,10 @@ export function parseCellEdit(address: unknown, kind: unknown, text: unknown): X
   if (kind === "numberFormat" && text.trim() && text.length <= 255) return { cell, kind, text };
   if (kind === "value") return { cell, kind, text };
   if (kind === "formula" && text.replace(/^=/, "").trim()) return { cell, kind, text };
-  if (kind === "fill" && /^[a-f0-9]{6}$/i.test(text)) return { cell, kind, color: text };
-  throw new Error("Expected a value, a formula, a number format, or a six-digit fill color.");
+  if (kind === "fill" && (text === "none" || /^[a-f0-9]{6}$/i.test(text))) return { cell, kind, color: text };
+  throw new Error(
+    "Expected a value, formula, number format or fill. Use six RGB digits or 'none' for fills."
+  );
 }
 function styleEntries(input: unknown) {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Expected an object.");
@@ -267,7 +271,8 @@ export function parseOp(input: unknown, allowed: readonly XlsxOpName[]): XlsxAge
   if (isCellOp(op)) {
     const kind = cellFields[op];
     const value = args[kind];
-    if (kind === "fill" && typeof value !== "string") throw new Error("Supply fill as six RGB digits.");
+    if (kind === "fill" && typeof value !== "string")
+      throw new Error("Supply fill as six RGB digits or none.");
 
     const edit = parseCellEdit(
       args.address,

@@ -310,6 +310,93 @@ for (const [ops, verify] of cases)
       assert.deepEqual(await store.getXlsxBytes(), bytes);
     }
   );
+for (const op of ["setFill", "formatRange"] as const) {
+  test(`${op} clears only direct fills through review, save, undo and redo`, async (t) => {
+    const { store } = fixture();
+    t.after(() => store.dispose());
+    const range = "B2:B4";
+    const seed = await createXlsxAgent(store).session.apply([
+      { op: "formatRange", sheet, range, style: { fill: "FFFF00", bold: true, numberFormat: "0.00" } },
+      { op: "setFill", sheet, address: "B3", fill: "00CC22" },
+      { op: "addConditionalFormat", sheet, range, operator: "greaterThan", value: "1", fill: "FFCCCC" },
+    ]);
+    assert.deepEqual(seed.refused, []);
+    const before = await store.getXlsxBytes();
+    const a = createXlsxAgent(store, { edits: "propose" });
+    const clear = op === "setFill" ? { address: "B3", fill: "none" } : { range, style: { fill: "none" } };
+    const report = await a.callTool("xlsx_edit", { ops: [{ op, sheet, ...clear }] });
+    assert.equal(report.structuredContent?.proposed, 1, report.content[0].text);
+    const committed = await a.session.read({ sheet, range, view: "committed" });
+    const pending = await a.session.read({ sheet, range });
+    assert.equal(pending.view, "proposed");
+    assert.deepEqual(
+      committed.cells.map((c) => c.fill),
+      ["FFFF00", "00CC22", "FFFF00"]
+    );
+    const expected = op === "setFill" ? ["FFFF00", undefined, "FFFF00"] : [undefined, undefined, undefined];
+    assert.deepEqual(
+      pending.cells.map((c) => c.fill),
+      expected
+    );
+    const inspection = await a.session.inspect!(sheet, range);
+    assert.equal(inspection.view, "proposed");
+    const { details } = inspection;
+    assert(details);
+    assert.deepEqual(
+      details.map((d) => d.style.fill.color?.hex?.slice(-6)),
+      expected
+    );
+    assert.deepEqual(await store.getXlsxBytes(), before);
+    await a.getProposal()!.accept();
+    const bytes = await store.getXlsxBytes();
+    assert.deepEqual(unzipSync(bytes)["customXml/item1.xml"], retained);
+    const reopened = Workbook.fromBytes(bytes);
+    t.after(() => reopened.free());
+    const info = inspectWorkbook(reopened, sheet, range);
+    assert.equal(info.conditionalFormats[0].formula1, "1");
+    assert(info.details.every((d) => d.style.font.bold));
+    assert.deepEqual(
+      info.details.map((d) => d.value),
+      ["1.00", "2.00", "3.00"]
+    );
+    assert.deepEqual(
+      info.details.map((d) => d.style.fill.color?.hex?.slice(-6)),
+      expected
+    );
+    assert.equal(cell(reopened, "D2"), "2");
+    store.undo();
+    assert.deepEqual(await store.getXlsxBytes(), before);
+    store.redo();
+    assert.deepEqual(await store.getXlsxBytes(), bytes);
+  });
+}
+
+test("removing the only style on a cell survives reopening", async (t) => {
+  const { store } = fixture();
+  t.after(() => store.dispose());
+  const a = createXlsxAgent(store);
+  await a.session.apply([{ op: "formatRange", sheet, range: "A1", style: { fill: "ABCDEF" } }]);
+  assert.equal((await a.session.read({ range: "A1" })).cells[0].fill, "ABCDEF");
+  await a.session.apply([{ op: "setFill", sheet, address: "A1", fill: "none" }]);
+  const reopened = createXlsxMemoryStore(Workbook.fromBytes(await store.getXlsxBytes()));
+  t.after(() => reopened.dispose());
+  const { cells } = await createXlsxAgent(reopened).session.read({ range: "A1" });
+  assert.equal(cells[0].value, "Group");
+  assert.equal(cells[0].fill, undefined);
+});
+
+test("none cannot replace a required font or conditional color", async (t) => {
+  const { store, input } = fixture();
+  t.after(() => store.dispose());
+  const range = "B2:B4";
+  const report = await createXlsxAgent(store).session.apply([
+    { op: "formatRange", sheet, range, style: { color: "none" } },
+    { op: "addConditionalFormat", sheet, range, operator: "greaterThan", value: "1", fill: "none" },
+  ]);
+  assert.equal(report.refused.length, 2);
+  assert.deepEqual(await store.getXlsxBytes(), input);
+});
+
 test("inspect exposes formula dependencies without write access", async (t) => {
   const { store, input } = fixture();
   t.after(() => store.dispose());

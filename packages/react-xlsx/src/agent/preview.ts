@@ -39,8 +39,10 @@ export async function fork(store: XlsxWorkbookStore): Promise<XlsxWorkbookStore 
     async readCell(sheet, cell) {
       const info = { ...(await store.readCell(sheet, cell)) };
       for (const edit of edits.get(sheet + "!" + cellAddressToA1(cell)) ?? []) {
-        if (edit.kind === "fill") info.fill = edit.color;
-        else if (edit.kind === "numberFormat") info.numberFormat = edit.text;
+        if (edit.kind === "fill") {
+          if (edit.color === "none") delete info.fill;
+          else info.fill = edit.color;
+        } else if (edit.kind === "numberFormat") info.numberFormat = edit.text;
         else {
           info.formula = edit.kind === "formula" ? edit.text.replace(/^=/, "") : "";
           info.value = edit.kind === "value" ? edit.text : "";

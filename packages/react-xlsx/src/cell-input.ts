@@ -112,7 +112,7 @@ export function writeFormula(worksheet: Worksheet, cell: XlsxCellAddress, formul
 
 export function validateCellEdit(worksheet: Worksheet, edit: XlsxCellEdit, inPivot: boolean) {
   const { row, col } = edit.cell;
-  const valid = edit.kind === "fill" ? /^[a-f0-9]{6}$/i.test(edit.color)
+  const valid = edit.kind === "fill" ? edit.color === "none" || /^[a-f0-9]{6}$/i.test(edit.color)
     : typeof edit.text === "string" && (edit.kind === "numberFormat" ? !!edit.text.trim() && edit.text.length <= 255
       : (edit.kind === "value" || edit.kind === "formula") && edit.text.length <= 32767);
   if (!valid || !Number.isInteger(row) || row < 0 || row >= XLSX_MAX_ROWS ||
@@ -126,7 +126,9 @@ export function validateCellEdit(worksheet: Worksheet, edit: XlsxCellEdit, inPiv
 export function writeCellEdit(worksheet: Worksheet, edit: XlsxCellEdit, locale: string) {
   const { row, col } = edit.cell;
   if (edit.kind === "fill") {
-    worksheet.setCellStyleAt(row, col, { fill: { fillType: "solid", color: { colorType: "rgb", hex: edit.color } } });
+    worksheet.setCellStyleAt(row, col, {
+      fill: edit.color === "none" ? { fillType: "none" } : { fillType: "solid", color: { colorType: "rgb", hex: edit.color } },
+    });
   } else if (edit.kind === "numberFormat") {
     worksheet.setCellStyleAt(row, col, { numberFormat: { formatString: edit.text } });
   } else if (edit.kind === "formula") writeFormula(worksheet, edit.cell, edit.text);

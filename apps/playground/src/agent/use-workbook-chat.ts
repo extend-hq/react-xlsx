@@ -115,7 +115,7 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
       if (!("cell" in edit) || edit.sheet !== controller.activeSheet?.name) continue;
       const key = edit.cell.row + ":" + edit.cell.col;
       const cell = cells.get(key) ?? { backgroundColor: "rgba(16, 150, 100, 0.18)" };
-      if (edit.kind === "fill") cell.backgroundColor = "#" + edit.color;
+      if (edit.kind === "fill") cell.backgroundColor = edit.color === "none" ? "transparent" : "#" + edit.color;
       if (edit.kind === "formula") cell.text = edit.text.startsWith("=") ? edit.text : "=" + edit.text;
       if (edit.kind === "value") cell.text = edit.text;
       cells.set(key, cell);

@@ -75,7 +75,9 @@ export function format(parts: Parts, grid: Grid, op: Extract<XlsxWorkbookCommand
       if (op.font) child(font, "scheme")?.remove();
       attrs(xf, { fontId: append(fonts, font), applyFont: 1 });
     }
-    if (op.fill) {
+    if (op.fill === "none") {
+      attrs(xf, { fillId: 0, applyFill: 1 });
+    } else if (op.fill) {
       const fills = ensure(root, "fills");
       attrs(xf, { fillId: fills.children.length, applyFill: 1 });
       add(add(add(fills, "fill"), "patternFill", { patternType: "solid" }), "fgColor", {

@@ -33,6 +33,7 @@ import {
   maxStepsOf,
   notRunResult,
   openaiApiOf,
+  openaiReasoningEffort,
   readStream,
   refusesReasoningSummary,
   runToolCall,
@@ -500,7 +501,8 @@ function responseParams(
   history: readonly ResponseItem[],
   refused: RefusedExtras
 ): OpenAI.Responses.ResponseCreateParamsStreaming {
-  const reasons = isOpenAIReasoningModel(request.config.model);
+  const reasons = isOpenAIReasoningModel(request.config.model) && !refused.encryptedContent;
+  const effort = openaiReasoningEffort(request);
   return {
     model: request.config.model,
     ...(request.system ? { instructions: request.system } : {}),
@@ -521,12 +523,13 @@ function responseParams(
       : {}),
     // Nothing is kept on OpenAI's servers: the conversation is in `input`.
     store: false,
-    ...(reasons && !refused.encryptedContent
-      ? { include: ["reasoning.encrypted_content" as const] }
-      : {}),
-    ...(reasons && !refused.summary
-      ? { reasoning: { summary: "auto" as const } }
-      : {}),
+    ...(reasons && { include: ["reasoning.encrypted_content" as const] }),
+    ...(reasons && (effort || !refused.summary) && {
+      reasoning: {
+        ...(effort && { effort }),
+        ...(!refused.summary && { summary: "auto" as const }),
+      },
+    }),
     stream: true,
   };
 }
@@ -707,6 +710,7 @@ async function streamCompletion(
   const stream = await client.chat.completions.create(
     {
       model: request.config.model,
+      reasoning_effort: openaiReasoningEffort(request),
       messages,
       ...(request.tools.length > 0
         ? {

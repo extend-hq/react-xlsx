@@ -28,6 +28,7 @@ const SEAM_OVERLAP = 1
 const PAD = 28
 const PAD_BOTTOM = 56
 const TUNE = GOOEY
+const stretchOpen = { omega: TUNE.openSpeed, zeta: TUNE.openDamping }
 const ITEMS = ':is([role=option],[role^=menuitem],[data-glass-item])'
 /** What lights the surface where it is pressed: the items, and anything marked `data-glass-pick` (a popover's Close). */
 const PICKS = ':is([role=option],[role^=menuitem],[data-glass-item],[data-glass-pick])'
@@ -252,6 +253,7 @@ export function createMorph(matchWidth: boolean, opening: GlassPopupOpening, fro
   let rec: { t: number; open: number; bridge: number; rc: number; reveal: number; snapped: boolean; cross: number; calm: number; drop: number }[] = []
   let recT = 0
   let rewind: number | null = null
+  let rewindRate = 1
   let panelDrawn = false
   let ready = false
   let dir = 1
@@ -280,9 +282,12 @@ export function createMorph(matchWidth: boolean, opening: GlassPopupOpening, fro
   let placed = -1
   const stepItems = (goal: number, dt: number, still: boolean, fixed?: number) => {
     if (!content) return false
+    const timing = quick() ? QUICK.stretch : TUNE
     if (grows) {
       // The whole list is in its place from the start: it shows as the glass opens over it, and goes as the glass closes.
-      const follows = still ? goal : smooth(MENU.contentFrom, Math.max(MENU.contentTo, MENU.contentFrom + 0.01), clamp(open.x))
+      const follows = still ? goal : goal && quick()
+        ? smooth(timing.itemsAt, QUICK.menu.contentTo, clamp(open.x))
+        : smooth(MENU.contentFrom, Math.max(MENU.contentTo, MENU.contentFrom + 0.01), clamp(open.x))
       // Closing, the content goes ahead of the glass, in MENU.closeFade seconds.
       out = !still && !goal ? Math.min(follows, Math.max(0, out - dt / Math.max(MENU.closeFade, 0.01))) : follows
       reveal = out > 0 ? 99 : 0
@@ -301,7 +306,7 @@ export function createMorph(matchWidth: boolean, opening: GlassPopupOpening, fro
       out = goal
     } else if (goal) {
       out = 1
-      if (open.x > TUNE.itemsAt) reveal = Math.min(reveal + dt, 99)
+      if (open.x > timing.itemsAt) reveal = Math.min(reveal + dt, 99)
     } else {
       out = Math.max(0, out - dt / LIST_OUT)
       if (!out) reveal = 0
@@ -321,12 +326,13 @@ export function createMorph(matchWidth: boolean, opening: GlassPopupOpening, fro
       placed = count
       for (const el of items) lastPlace = Math.max(lastPlace, parseFloat(el.style.getPropertyValue('--glass-i') || getComputedStyle(el).getPropertyValue('--glass-i')) || 0)
     }
-    const fade = Math.max(TUNE.itemsFade, 0.01)
-    put('--glass-items', (lastPlace < 0 ? reveal : Math.min(reveal, Math.max(lastPlace, count) * TUNE.itemsGap + fade)).toFixed(3))
+    const fade = Math.max(timing.itemsFade, 0.01)
+    const shown = Math.max(0, lastPlace) * timing.itemsGap + fade
+    put('--glass-items', Math.min(reveal, shown).toFixed(3))
     put('--glass-out', out.toFixed(3))
-    put('--glass-gap', String(TUNE.itemsGap))
+    put('--glass-gap', String(timing.itemsGap))
     put('--glass-fade', String(fade))
-    const arriving = !morphs && !grows && (!!goal || fixed !== undefined) && reveal < Math.max(0, lastPlace) * TUNE.itemsGap + TUNE.itemsFade
+    const arriving = !morphs && !grows && (!!goal || fixed !== undefined) && reveal < shown
     // Options rise into place: until they have, their offset must not count as scrollable overflow.
     if (arriving !== 'glassArriving' in content.dataset) {
       if (arriving) content.dataset.glassArriving = ''
@@ -1013,13 +1019,14 @@ export function createMorph(matchWidth: boolean, opening: GlassPopupOpening, fro
         // The surface has no box yet (it is still being placed): the glass waits for it.
         if (goal && !live) return (moving = true)
         // One spring, both ways: turned round half way, it carries on from where it is at the speed it has.
-        const spring = goal
-          ? { omega: (2 * Math.PI) / Math.max(quick() ? QUICK.menu.open : MENU.open, 0.05), zeta: 1 - clamp(MENU.openBounce, 0, 0.95) }
+        const shared = goal && quick()
+        if (shared) dt *= QUICK.stretch.open
+        const spring = shared ? stretchOpen : goal
+          ? { omega: (2 * Math.PI) / Math.max(MENU.open, 0.05), zeta: 1 - clamp(MENU.openBounce, 0, 0.95) }
           : { omega: (2 * Math.PI) / Math.max(quick() ? QUICK.menu.close : MENU.close, 0.05), zeta: 1 - clamp(MENU.closeBounce, 0, 0.95) }
         moving = stepSpring(open, goal, spring, dt)
-        // The shape: opening, each of its springs at its own pace, over the same time; closing, all of them as one.
-        const pace = quick() ? QUICK.menu.open / Math.max(MENU.open, 0.05) : 1
-        const own = (period: number, bounce: number) => (goal ? { omega: (2 * Math.PI) / Math.max(period * pace, 0.05), zeta: 1 - clamp(bounce, 0, 0.95) } : spring)
+        // Keep the leading edge and width in sync with the panel at the quick tempo.
+        const own = (period: number, bounce: number) => (goal && !shared ? { omega: (2 * Math.PI) / Math.max(period, 0.05), zeta: 1 - clamp(bounce, 0, 0.95) } : spring)
         const m1 = stepSpring(edgeA, goal, own(MENU.reach, MENU.reachBounce), dt)
         const m2 = stepSpring(sizeA, goal, own(MENU.size, MENU.sizeBounce), dt)
         const m3 = stepSpring(edgeX, goal, own(MENU.reachAcross, MENU.reachAcrossBounce), dt)
@@ -1056,13 +1063,18 @@ export function createMorph(matchWidth: boolean, opening: GlassPopupOpening, fro
       const soft = morphs && MORPH.closeSoft > 0.5
       if (!goal && rewind === null && rec.length > 1 && open.x > 0.004 && !soft) {
         // Skip the settled tail, where nothing visible is left to undo.
-        const shown = (content?.querySelectorAll(ITEMS).length ?? 0) * TUNE.itemsGap + TUNE.itemsFade
+        // Use the last staggered position so offscreen choices cannot extend the closing motion.
+        const timing = quick() ? QUICK.stretch : TUNE
+        const shown = Math.max(0, lastPlace) * timing.itemsGap + timing.itemsFade
         let i = rec.length - 1
         // (A morph landed past the surface and came back: that swell is undone too, only its rest is skipped.)
         const rested = (f: (typeof rec)[number]) =>
-          morphs ? Math.abs(f.open - 1) < 0.012 && Math.abs(f.cross - 1) < 0.012 && f.calm > 0.95 && Math.abs(f.rc) < 0.01 && f.drop > 0.995 : f.open >= 0.995 && f.bridge <= 0.02 && f.reveal >= shown
+          morphs ? Math.abs(f.open - 1) < 0.012 && Math.abs(f.cross - 1) < 0.012 && f.calm > 0.95 && Math.abs(f.rc) < 0.01 && f.drop > 0.995 : f.open >= (quick() ? 0.98 : 0.995) && f.bridge <= 0.02 && f.reveal >= shown
         while (i > 0 && rested(rec[i])) i--
         rewind = rec[Math.min(i + 1, rec.length - 1)].t
+        rewindRate = morphs ? MORPH.closePace : TUNE.closeSpeed / Math.max(TUNE.openSpeed, 0.1)
+        // Preserve the full return path, including an interrupted opening, within the dismissal time.
+        if (!morphs && quick()) rewindRate = Math.max(rewindRate, rewind / (0.18 * QUICK.stretch.close))
       }
       if (goal && rewind !== null) {
         // Reopened on the way back: the opening carries on from this very frame.
@@ -1074,7 +1086,7 @@ export function createMorph(matchWidth: boolean, opening: GlassPopupOpening, fro
         pushed = open.x > 0.02
       }
       if (rewind !== null) {
-        rewind -= dt * (morphs ? MORPH.closePace : TUNE.closeSpeed / Math.max(TUNE.openSpeed, 0.1))
+        rewind -= dt * rewindRate
         if (rewind <= 0) {
           rewind = null
           rec = []
@@ -1166,7 +1178,7 @@ export function createMorph(matchWidth: boolean, opening: GlassPopupOpening, fro
       }
       const weight = Math.max(TUNE.weight, 0.1)
       const kick = TUNE.kick / weight
-      const m1 = stepSpring(open, goal, goal ? { omega: TUNE.openSpeed, zeta: TUNE.openDamping } : { omega: TUNE.closeSpeed, zeta: 0.7 }, dt)
+      const m1 = stepSpring(open, goal, goal ? stretchOpen : { omega: TUNE.closeSpeed, zeta: 0.7 }, dt)
       const attached = live && (goal ? open.x < TUNE.detachAt : true)
       const m2 = stepSpring(bridge, attached ? 1 : 0, attached || !goal ? ATTACH : snapped ? LET_GO : { omega: TUNE.snapSpeed, zeta: 1 }, dt)
       // Jolts: the panel pushing out, the neck snapping, the panel bumping back in.
@@ -1370,8 +1382,8 @@ export function createMorph(matchWidth: boolean, opening: GlassPopupOpening, fro
     el.addEventListener('pointercancel', onUp)
     el.addEventListener('pointerenter', onEnter)
     el.addEventListener('pointerleave', onLeave)
-    const io = new IntersectionObserver(([entry]) => {
-      view.visible = entry.isIntersecting
+    const io = new IntersectionObserver((entries) => {
+      view.visible = entries[entries.length - 1].isIntersecting
       dirty()
     })
     io.observe(el)
@@ -1552,8 +1564,8 @@ export function createMorph(matchWidth: boolean, opening: GlassPopupOpening, fro
     mo.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ['data-open', 'data-closed', 'data-ending-style', 'data-side', 'style'] })
     const ro = new ResizeObserver(dirty)
     ro.observe(el)
-    const io = new IntersectionObserver(([entry]) => {
-      view.visible = entry.isIntersecting
+    const io = new IntersectionObserver((entries) => {
+      view.visible = entries[entries.length - 1].isIntersecting
       dirty()
     })
     io.observe(el)

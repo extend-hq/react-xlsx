@@ -120,7 +120,13 @@ export function createProposal(
         ? formula(original.formula)
         : original.value;
       const after =
-        kind === "fill" ? operation.color : kind === "formula" ? formula(operation.text) : operation.text;
+        kind === "fill"
+          ? operation.color === "none"
+            ? ""
+            : operation.color
+          : kind === "formula"
+          ? formula(operation.text)
+          : operation.text;
       Object.freeze(cell);
       edits[index] = Object.freeze({
         operation: Object.freeze(operation),

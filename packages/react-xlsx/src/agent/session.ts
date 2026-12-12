@@ -13,7 +13,7 @@ import { parseCommand, type XlsxAgentOperation, type XlsxWorkbookCommand } from 
 import type { XlsxCellEdit } from "../types";
 import { cellAddressToA1, parseXlsxRange } from "../range-reference.ts";
 import { selectedOperations, createProposal, type XlsxProposal } from "./proposal.ts";
-import type { XlsxCellInfo, XlsxWorkbookStore } from "./store.ts";
+import type { XlsxCellInfo, XlsxWorkbookInspection, XlsxWorkbookStore } from "./store.ts";
 
 export interface XlsxReadOptions {
   view?: "committed" | "proposed";
@@ -21,6 +21,8 @@ export interface XlsxReadOptions {
   range?: string;
   offset?: number;
 }
+
+export type XlsxInspectResult = XlsxWorkbookInspection & { view: "committed" | "proposed" };
 
 export type XlsxReadResult = {
   view: "committed" | "proposed";
@@ -315,7 +317,7 @@ export function createXlsxSession(store: XlsxWorkbookStore, options: XlsxAgentOp
     command,
     inspect: store.inspect
       ? (sheet?: string, range?: string, requested?: XlsxReadOptions["view"]) =>
-          withView(requested, async (source, view) => {
+          withView<XlsxInspectResult>(requested, async (source, view) => {
             if (!source.inspect) throw new Error("Inspection of pending edits requires a preview store.");
             return { ...source.inspect(sheet ?? source.getState().activeSheet ?? "", range), view };
           })

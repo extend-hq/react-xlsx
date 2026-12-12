@@ -42,7 +42,6 @@ import {
   X,
 } from "lucide-react";
 import { useSkin } from "./skins/skin";
-import desktop from "./skins/golden-gate.webp";
 import { ThemeMenu } from "./skins/theme-menu";
 import { Glass } from "./skins/glass";
 import { useTheme } from "next-themes";
@@ -195,74 +194,71 @@ function TitleBar({ onOpenFile }: { onOpenFile: () => void }) {
   const titleButton = "h-7 text-[13px] font-normal sm:h-7";
 
   return (
-    <>
-      {skin === "glass" && <img data-desktop="" src={desktop} alt="" draggable={false} />}
-      <header className="flex h-11 shrink-0 items-center gap-3 px-3">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-brand text-brand-foreground">
-            <FileSpreadsheet className="size-4" />
-          </div>
-          <span className="truncate text-[13px] font-semibold">{sheets.length > 0 ? displayFileName : "Book1"}</span>
-          {readOnly ? (
-            <Badge className="rounded px-1.5 text-[10px]" variant="outline">
-              Read-only
-            </Badge>
-          ) : null}
-          <span className="hidden truncate text-xs text-muted-foreground md:inline">React XLSX Playground</span>
+    <header className="flex h-11 shrink-0 items-center gap-3 px-3">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-brand text-brand-foreground">
+          <FileSpreadsheet className="size-4" />
         </div>
+        <span className="truncate text-[13px] font-semibold">{sheets.length > 0 ? displayFileName : "Book1"}</span>
+        {readOnly ? (
+          <Badge className="rounded px-1.5 text-[10px]" variant="outline">
+            Read-only
+          </Badge>
+        ) : null}
+        <span className="hidden truncate text-xs text-muted-foreground md:inline">React XLSX Playground</span>
+      </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          <Button glass="action" aria-label="Open" title="Open" className={titleButton} onClick={onOpenFile} size="sm" variant="ghost">
-            <FolderOpen />
-            Open
-          </Button>
-          <Menu>
-            <MenuTrigger render={<Button glass="action" aria-label="Download" title="Download" className={titleButton} disabled={!canExport && !canDownload} size="sm" variant="ghost" />}>
-              <Download />
-              Download
-            </MenuTrigger>
-            <MenuPopup align="end" className="w-56">
-              <MenuItem disabled={!canExport} onClick={exportXlsx}>
-                Excel workbook (.xlsx)
-              </MenuItem>
-              <MenuItem disabled={!canExport} onClick={exportCsv}>
-                CSV, current sheet (.csv)
-              </MenuItem>
-              <MenuSeparator />
-              <MenuItem disabled={!canDownload} onClick={download}>
-                Original file
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
-          <Button glass="action" title="Vanilla JS" aria-label="Vanilla JS" className={titleButton} render={<a href="/vanilla" />} size="sm" variant="ghost">
-            <Code />
-            Vanilla JS
-          </Button>
-          {skin === "default" && (
-            <>
-              <RibbonDivider />
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
-                      className="size-7 sm:size-7"
-                      onClick={() => setTheme(isDark ? "light" : "dark")}
-                      size="icon-sm"
-                      variant="ghost"
-                    />
-                  }
-                >
-                  {isDark ? <Sun /> : <Moon />}
-                </TooltipTrigger>
-                <TooltipPopup side="bottom">{isDark ? "Light mode" : "Dark mode"}</TooltipPopup>
-              </Tooltip>
-            </>
-          )}
-          <ThemeMenu />
-        </div>
-      </header>
-    </>
+      <div className="flex shrink-0 items-center gap-0.5">
+        <Button glass="action" aria-label="Open" title="Open" className={titleButton} onClick={onOpenFile} size="sm" variant="ghost">
+          <FolderOpen />
+          Open
+        </Button>
+        <Menu>
+          <MenuTrigger render={<Button glass="action" aria-label="Download" title="Download" className={titleButton} disabled={!canExport && !canDownload} size="sm" variant="ghost" />}>
+            <Download />
+            Download
+          </MenuTrigger>
+          <MenuPopup align="end" className="w-56">
+            <MenuItem disabled={!canExport} onClick={exportXlsx}>
+              Excel workbook (.xlsx)
+            </MenuItem>
+            <MenuItem disabled={!canExport} onClick={exportCsv}>
+              CSV, current sheet (.csv)
+            </MenuItem>
+            <MenuSeparator />
+            <MenuItem disabled={!canDownload} onClick={download}>
+              Original file
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
+        <Button glass="action" title="Vanilla JS" aria-label="Vanilla JS" className={titleButton} render={<a href="/vanilla" />} size="sm" variant="ghost">
+          <Code />
+          Vanilla JS
+        </Button>
+        {skin === "default" && (
+          <>
+            <RibbonDivider />
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+                    className="size-7 sm:size-7"
+                    onClick={() => setTheme(isDark ? "light" : "dark")}
+                    size="icon-sm"
+                    variant="ghost"
+                  />
+                }
+              >
+                {isDark ? <Sun /> : <Moon />}
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">{isDark ? "Light mode" : "Dark mode"}</TooltipPopup>
+            </Tooltip>
+          </>
+        )}
+        <ThemeMenu />
+      </div>
+    </header>
   );
 }
 

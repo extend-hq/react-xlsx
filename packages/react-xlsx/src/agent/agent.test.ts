@@ -61,6 +61,19 @@ test("tool definitions and paginated reads work without a viewer or harness", as
   assert.equal((await agent.callTool("xlsx_edit", edit)).isError, true);
 });
 
+test("a custom cell store can preview removing a fill without changing the committed cell", async () => {
+  const { store, commits } = fixture();
+  store.readCell = async () => ({ value: "1", formula: "", fill: "ABCDEF" });
+  const agent = createXlsxAgent(store, { edits: "propose" });
+  await agent.session.apply([{ op: "setFill", sheet: "Grid", address: "B2", fill: "none" }]);
+  const pending = await agent.session.read({ range: "B2" });
+  assert.equal(pending.view, "proposed");
+  assert.equal(pending.cells[0].fill, undefined);
+  assert.equal((await agent.session.read({ range: "B2", view: "committed" })).cells[0].fill, "ABCDEF");
+  agent.getProposal()!.discard();
+  assert.equal(commits.length, 0);
+});
+
 test("invalid and out-of-scope batches do not partially commit, and retries share the result", async () => {
   const { store, commits } = fixture();
   const agent = createXlsxAgent(store, { allowEdit: (_, edit) => cellAddressToA1(edit.cell) === "B2" });

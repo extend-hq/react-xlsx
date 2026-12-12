@@ -79,7 +79,7 @@ export function AgentPanel({
             <ArrowLeft />
           </Button>
         ) : (
-          <AgentSymbol>
+          <AgentSymbol active={running}>
             <img alt="" src={clippyImage} className="size-5 shrink-0 object-contain" />
           </AgentSymbol>
         )}

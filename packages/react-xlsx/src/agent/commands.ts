@@ -46,7 +46,7 @@ export const commands = {
     "action"
   ),
   xlsx_format: spec(
-    "Use action style to format cells. Colors use six RGB digits. Use conditional with operator, value and fill for a cell comparison rule, or clearConditional to remove matching rules.",
+    "Use action style to format cells. Colors use six RGB digits. Set fill to 'none' to clear the cell background. Use conditional with operator, value and fill for a cell comparison rule, or clearConditional to remove matching rules.",
     {
       sheet,
       range,
@@ -276,7 +276,8 @@ export function parseCommand(
   )
     throw new Error("Invalid size.");
   if (op.kind === "xlsx_format") {
-    for (const color of [op.color, op.fill, op.borderColor])
+    const clearFill = op.action === "style" && op.fill === "none";
+    for (const color of [op.color, clearFill ? undefined : op.fill, op.borderColor])
       if (color && !/^[a-f0-9]{6}$/i.test(color)) throw new Error("Expected six RGB digits.");
     if (op.size !== undefined && (op.size < 1 || op.size > 409)) throw new Error("Invalid font size.");
     if (op.action === "conditional") requireFields("operator", "value", "fill");
@@ -372,7 +373,9 @@ export function describeCommand(op: XlsxWorkbookCommand) {
   const details = Object.entries(options)
     .filter(([k, v]) => k !== "range" && k !== "name" && (!Array.isArray(v) || v.length))
     .map(([k, v]) =>
-      typeof v === "boolean"
+      k === "fill" && v === "none"
+        ? "No fill"
+        : typeof v === "boolean"
         ? (v ? "" : "no ") + words(k)
         : words(k) + " " + (Array.isArray(v) ? v.join(", ") : v)
     );

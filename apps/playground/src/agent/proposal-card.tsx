@@ -48,6 +48,7 @@ export function ProposalCard({
           );
         return (
           <section
+            data-slot={open ? undefined : "changes-card"}
             aria-label="Workbook edits"
             className="min-w-0 overflow-hidden rounded-lg border bg-background text-[13px]"
           >

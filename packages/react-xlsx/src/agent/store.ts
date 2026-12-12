@@ -34,12 +34,14 @@ export function cellFormatting(
   };
 }
 
+export type XlsxWorkbookInspection = Partial<ReturnType<typeof inspectWorkbook>> & Record<string, unknown>;
+
 export interface XlsxWorkbookStore {
   createPreview?(): Promise<XlsxWorkbookStore & { dispose(): void }>;
   getState(): XlsxWorkbookState;
   readCell(sheet: string, cell: XlsxCellAddress): Promise<XlsxCellInfo>;
   inspectCell?(sheet: string, cell: XlsxCellAddress): XlsxCellInfo;
-  inspect?(sheet: string, range?: string): Record<string, unknown>;
+  inspect?(sheet: string, range?: string): XlsxWorkbookInspection;
   applyOperations?(
     operations: readonly XlsxAgentOperation[],
     turnId?: string,

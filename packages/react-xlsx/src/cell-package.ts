@@ -93,7 +93,7 @@ function styleWriter(archive: Archive) {
       if (!original) throw new Error("Unknown cell format.");
       const xf = original.cloneNode(true) as Element;
       if (color) {
-        let fillId = colors.get(color);
+        let fillId = color === "none" ? 0 : colors.get(color);
         if (fillId === undefined) {
           fillId = children(fills, "fill").length;
           const pattern = insert(insert(fills, "fill"), "patternFill");
@@ -315,7 +315,7 @@ function patchSheet(
     const autoFormat = !element.hasAttribute("s") && (format === "m/d/yy" || format === "0.00E+00");
     styles.update(
       element,
-      change.fill ? style?.fill?.color?.hex : undefined,
+      change.fill ? (style?.fill?.fillType === "solid" ? style.fill.color?.hex : "none") : undefined,
       change.numberFormat || autoFormat ? format : undefined
     );
     dirty = true;
