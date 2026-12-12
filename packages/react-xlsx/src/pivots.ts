@@ -3,7 +3,7 @@ import type { DrawingAnchor } from "./duke-sheets/generated/duke_sheets_wasm.js"
 import type { XlsxPivotDrillDown, XlsxPivotSource, XlsxPivotSourceField, XlsxPivotTable, XlsxPivotTableInput } from "./pivot-types";
 import type { XlsxPivotChart, XlsxPivotChartInput } from "./pivot-types";
 import type { XlsxCellRange } from "./types";
-import { parseXlsxRange } from "./range-reference";
+import { parseXlsxRange } from "./range-reference.ts";
 
 export interface PivotWorkbook {
   readonly pivotTables: XlsxPivotTable[];

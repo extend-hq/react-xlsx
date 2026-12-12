@@ -700,7 +700,7 @@ function parseRelationships(archive: ArchiveEntries, relsPath: string, baseDocum
   return relationships;
 }
 
-function parseWorkbookSheets(archive: ArchiveEntries) {
+export function parseWorkbookSheets(archive: ArchiveEntries) {
   const workbookXml = readArchiveText(archive, "xl/workbook.xml");
   if (!workbookXml) {
     return [];
