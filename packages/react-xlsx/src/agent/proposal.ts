@@ -1,3 +1,4 @@
+import { proposalSelection, type ProposalAcceptOptions, type ProposalSnapshot } from "@extend-ai/agent-core";
 import { dependencies } from "./batch.ts";
 import { operationName } from "./ops.ts";
 import { describeCommand, type XlsxAgentOperation } from "./commands.ts";
@@ -11,12 +12,7 @@ export interface XlsxProposalEdit {
   after: string;
 }
 
-export interface XlsxProposalSnapshot {
-  status: "open" | "accepted" | "discarded";
-  edits: readonly XlsxProposalEdit[];
-  selected: readonly number[];
-  acceptedIndices: readonly number[];
-}
+export interface XlsxProposalSnapshot extends ProposalSnapshot<XlsxProposalEdit> {}
 
 export interface XlsxProposal {
   readonly sheet: string;
@@ -26,7 +22,7 @@ export interface XlsxProposal {
   getSnapshot(): XlsxProposalSnapshot;
   setSelected(index: number, selected: boolean): void;
   subscribe(listener: () => void): () => void;
-  accept(options?: { only?: readonly number[] }): void | Promise<void>;
+  accept(options?: ProposalAcceptOptions): void | Promise<void>;
   discard(): void;
 }
 
@@ -163,11 +159,11 @@ export function createProposal(
       else next.delete(index);
       update({ ...snapshot, selected: [...next].sort((a, b) => a - b) });
     },
-    accept({ only = snapshot.selected } = {}) {
+    accept({ only } = {}) {
       ensureOpen();
-      const acceptedIndices = [...new Set(only)].sort((a, b) => a - b);
-      if (!acceptedIndices.length) throw new Error("Select at least one edit.");
-      acceptedIndices.forEach(validate);
+      const selection = proposalSelection(snapshot, only);
+      if (!selection.ok) throw new Error(selection.error.message);
+      const acceptedIndices = selection.indices;
       const batch = selectedOperations(snapshot, acceptedIndices);
       const finish = () => update({ ...snapshot, status: "accepted", acceptedIndices });
       const result = apply(batch);

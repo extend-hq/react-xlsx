@@ -1,3 +1,4 @@
+import { bindAgentTools } from "@extend-ai/agent-core";
 import { createLiveEdits } from "./live-edit.ts";
 export * from "./live-edit.ts";
 export type { XlsxEditResult, XlsxEditRefusal } from "./batch.ts";
@@ -5,12 +6,9 @@ import { editDefinition, type XlsxOp } from "./ops.ts";
 export type { XlsxOp, XlsxOpName } from "./ops.ts";
 export type { XlsxWorkbookCommand, XlsxAgentOperation } from "./commands.ts";
 import {
-  callAgentTool,
   errorResult,
-  listAgentTools,
   textResult,
   type AgentTool,
-  type AgentToolCallContext,
   type AgentToolResult,
   type JsonSchema,
 } from "./tool.ts";
@@ -43,7 +41,6 @@ function result(data: Record<string, unknown>) {
 
 export function createXlsxTools(session: XlsxSession, turnId?: string) {
   const mode = session.operations.length ? session.mode : "off";
-  const calls = new Map<string, Promise<AgentToolResult>>();
   const view = {
     type: "string",
     enum: ["proposed", "committed"],
@@ -121,24 +118,17 @@ export function createXlsxTools(session: XlsxSession, turnId?: string) {
       },
     });
   let queue: Promise<unknown> = Promise.resolve();
-  const tools = definitions.map((tool) => ({
-    ...tool,
-    execute(input: unknown, context?: AgentToolCallContext) {
-      const id = context?.toolCallId;
-      if (id !== undefined && calls.has(id)) return calls.get(id)!;
-      const run = queue
-        .then(() => {
-          session.assertCurrent();
-          return tool.execute(input, { ...context, turnId: turnId ?? context?.turnId });
-        })
-        .catch((error) => errorResult(error instanceof Error ? error.message : String(error)));
-      queue = run;
-      if (id !== undefined) calls.set(id, run);
-      return run;
-    },
-  }));
+  const bound = bindAgentTools(definitions, (tool, input, context) => {
+    const run = queue.then(() => {
+      session.assertCurrent();
+      return tool.execute(input, { ...context, turnId: turnId ?? context.turnId });
+    });
+    queue = run.catch(() => undefined);
+    return run;
+  });
+  const { tools } = bound;
   return {
-    tools,
+    ...bound,
     stream: createLiveEdits(session),
     toolsForRetry(result: AgentToolResult) {
       const refused = result.structuredContent?.refused;
@@ -169,9 +159,6 @@ export function createXlsxTools(session: XlsxSession, turnId?: string) {
         : "Edits apply immediately."),
     getContext: session.getContext,
     getProposal: session.getProposal,
-    listTools: () => listAgentTools(tools),
-    callTool: (name: string, input: unknown, toolCallId?: string) =>
-      callAgentTool(tools, name, input, { toolCallId }),
   };
 }
 

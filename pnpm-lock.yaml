@@ -184,6 +184,9 @@ importers:
         specifier: '>=18'
         version: 19.2.4(react@19.2.4)
     devDependencies:
+      '@extend-ai/agent-core':
+        specifier: github:extend-hq/duke-office#136b5e58ea139d842efb928eb38b6703b05c81f9&path:packages/agent-core
+        version: https://codeload.github.com/extend-hq/duke-office/tar.gz/136b5e58ea139d842efb928eb38b6703b05c81f9#path:packages/agent-core
       '@extend-ai/duke-office-charts':
         specifier: https://github.com/extend-hq/duke-office/releases/download/charts-browser-v0.3.12/extend-ai-duke-office-charts-0.3.12.tgz
         version: https://github.com/extend-hq/duke-office/releases/download/charts-browser-v0.3.12/extend-ai-duke-office-charts-0.3.12.tgz
@@ -787,6 +790,10 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@extend-ai/agent-core@https://codeload.github.com/extend-hq/duke-office/tar.gz/136b5e58ea139d842efb928eb38b6703b05c81f9#path:packages/agent-core':
+    resolution: {path: packages/agent-core, tarball: https://codeload.github.com/extend-hq/duke-office/tar.gz/136b5e58ea139d842efb928eb38b6703b05c81f9}
+    version: 0.1.0
 
   '@extend-ai/duke-office-charts@https://github.com/extend-hq/duke-office/releases/download/charts-browser-v0.3.12/extend-ai-duke-office-charts-0.3.12.tgz':
     resolution: {integrity: sha512-PsMUbyMldJoh/lCC9OxbSwwr95HRlijG249DhwJj8r0oyAN+gZTY41wWLL1xDQwV+fkrK6ht311dz93JrHC2PQ==, tarball: https://github.com/extend-hq/duke-office/releases/download/charts-browser-v0.3.12/extend-ai-duke-office-charts-0.3.12.tgz}
@@ -5060,6 +5067,8 @@ snapshots:
 
   '@esbuild/win32-x64@0.27.5':
     optional: true
+
+  '@extend-ai/agent-core@https://codeload.github.com/extend-hq/duke-office/tar.gz/136b5e58ea139d842efb928eb38b6703b05c81f9#path:packages/agent-core': {}
 
   '@extend-ai/duke-office-charts@https://github.com/extend-hq/duke-office/releases/download/charts-browser-v0.3.12/extend-ai-duke-office-charts-0.3.12.tgz': {}
 

@@ -2,14 +2,9 @@ import type { XlsxSession } from "./session.ts";
 import { completeString, partialField, readPartialJson, type PartialJson } from "./partial-json.ts";
 import { describeCommand, type XlsxAgentOperation } from "./commands.ts";
 import { cellAddressToA1 } from "../range-reference.ts";
-import type { AgentToolResult } from "./tool.ts";
+import type { AgentToolStreamEvent } from "@extend-ai/agent-core";
 
-export type XlsxToolStreamEvent =
-  | { type: "tool-start"; id: string; name: string }
-  | { type: "tool-input-delta"; id: string; delta: string }
-  | { type: "tool-input"; id: string; input: unknown }
-  | { type: "tool-result"; id: string; result: AgentToolResult }
-  | { type: "tool-abandoned"; id: string };
+export type XlsxToolStreamEvent = AgentToolStreamEvent;
 
 export interface XlsxLiveEdit {
   toolCallId: string;

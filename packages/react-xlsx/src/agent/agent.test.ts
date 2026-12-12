@@ -167,6 +167,23 @@ test("a review tracks replacements and applies only the selected properties once
   assert.equal(agent.getProposal(), undefined);
 });
 
+test("empty and invalid review selections do not commit a partial edit", async () => {
+  const { store, commits } = fixture();
+  const agent = createXlsxAgent(store, { edits: "propose" });
+  await agent.callTool("xlsx_edit", edit);
+  const proposal = agent.getProposal()!;
+  proposal.setSelected(0, false);
+  assert.throws(() => proposal.accept(), /Select at least one/);
+  for (const only of [[], [-1], [0, 1], [0.5]]) {
+    assert.throws(() => proposal.accept({ only }));
+  }
+  assert.equal(proposal.status, "open");
+  assert.equal(commits.length, 0);
+  await proposal.accept({ only: [0, 0] });
+  assert.deepEqual(proposal.getSnapshot().acceptedIndices, [0]);
+  assert.equal(commits[0].length, 1);
+});
+
 test("discarded proposals stay closed and cannot change later reviews", async () => {
   const { store, commits } = fixture();
   const agent = createXlsxAgent(store, { edits: "propose" });
