@@ -15,7 +15,7 @@ import {
 } from "@tanstack/react-virtual";
 import { resolveBuiltinTableStyle } from "./builtin-table-styles";
 import { resolveCellTextClipOverscan } from "./cell-text-clip";
-import { growScrollDisplayLimit, minimumVisibleExtent } from "./scroll-display-limit";
+import { growScrollDisplayLimit, minimumVisibleExtent, resolveCanvasScrollAxis } from "./scroll-display-limit";
 import { resolveFrozenAxisLayout } from "./frozen-axis-layout";
 import { expandHighlightedRange, getHighlightAxisExtent, getHighlightScrollOffset } from "./range-highlight";
 import { CellEditor } from "./cell-editor";
@@ -132,9 +132,8 @@ const IMAGE_HANDLE_SIZE_PX = 10;
 const HEADER_RESIZE_HANDLE_PX = 8;
 const RESIZE_DRAG_THRESHOLD_PX = 3;
 const CANVAS_VIEWPORT_OVERSCAN_PX = 480;
-const CANVAS_SCROLL_BUFFER_PX = 480;
-const CANVAS_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX = CANVAS_SCROLL_BUFFER_PX - 96;
-const CANVAS_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX = CANVAS_SCROLL_BUFFER_PX * 1.5;
+const DOM_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX = 384;
+const DOM_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX = 720;
 const CANVAS_DIRTY_CELL_CULL_MARGIN_PX = CANVAS_VIEWPORT_OVERSCAN_PX * 2;
 const THUMBNAIL_DEFAULT_MAX_DIMENSION = 192;
 const THUMBNAIL_FALLBACK_ROWS = 12;
@@ -8191,12 +8190,8 @@ function XlsxGrid({
         );
       }
     };
-    const liveScrollBodyViewportWidth = Math.max(0, nextLiveViewport.width - liveFrozenPaneRight);
-    const liveScrollBodyViewportHeight = Math.max(0, nextLiveViewport.height - liveFrozenPaneBottom);
-    const liveScrollBodyCanvasLeft = liveFrozenPaneRight
-      - Math.min(CANVAS_SCROLL_BUFFER_PX, liveScrollBodyViewportWidth);
-    const liveScrollBodyCanvasTop = liveFrozenPaneBottom
-      - Math.min(CANVAS_SCROLL_BUFFER_PX, liveScrollBodyViewportHeight);
+    const liveScrollBodyCanvasLeft = liveFrozenPaneRight - resolveCanvasScrollAxis(nextLiveViewport.width, liveFrozenPaneRight).buffer;
+    const liveScrollBodyCanvasTop = liveFrozenPaneBottom - resolveCanvasScrollAxis(nextLiveViewport.height, liveFrozenPaneBottom).buffer;
     const selectionLayerTranslateX = (nextLiveViewport.left + liveZoomAnchorX) * (1 - liveZoomScale);
     const selectionLayerTranslateY = (nextLiveViewport.top + liveZoomAnchorY) * (1 - liveZoomScale);
     const shouldTransformSelectionLayer = experimentalCanvas && isLiveZooming && liveZoomScale !== 1;
@@ -8461,7 +8456,15 @@ function XlsxGrid({
     liveDrawingViewportRef.current = nextViewport;
     applyCanvasViewportCompensation(nextViewport);
 
-    if (options?.immediate) {
+    const { frozenPaneRight, frozenPaneBottom } = canvasLayoutMetricsRef.current;
+    const horizontal = experimentalCanvas ? resolveCanvasScrollAxis(nextViewport.width, frozenPaneRight) : null;
+    const vertical = experimentalCanvas ? resolveCanvasScrollAxis(nextViewport.height, frozenPaneBottom) : null;
+    const painted = paintedDrawingViewportRef.current;
+    if (
+      options?.immediate
+      || Math.abs(nextViewport.left - painted.left) > (horizontal?.buffer ?? DOM_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX)
+      || Math.abs(nextViewport.top - painted.top) > (vertical?.buffer ?? DOM_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX)
+    ) {
       pendingDrawingViewportRef.current = null;
       if (drawingViewportFrameRef.current !== null) {
         window.cancelAnimationFrame(drawingViewportFrameRef.current);
@@ -8490,8 +8493,8 @@ function XlsxGrid({
       && (
         stateViewport.width !== nextViewport.width
         || stateViewport.height !== nextViewport.height
-        || Math.abs(nextViewport.left - stateViewport.left) >= CANVAS_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX
-        || Math.abs(nextViewport.top - stateViewport.top) >= CANVAS_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX
+        || Math.abs(nextViewport.left - stateViewport.left) >= (horizontal?.syncThreshold ?? DOM_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX)
+        || Math.abs(nextViewport.top - stateViewport.top) >= (vertical?.syncThreshold ?? DOM_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX)
       );
     if (!shouldCommitDeferredViewport) {
       pendingDrawingViewportRef.current = null;
@@ -8518,7 +8521,7 @@ function XlsxGrid({
           : pendingViewport
       ));
     });
-  }, [applyCanvasViewportCompensation]);
+  }, [applyCanvasViewportCompensation, experimentalCanvas]);
   const setGlobalCursor = React.useCallback((cursor: string) => {
     document.body.style.cursor = cursor;
     document.documentElement.style.cursor = cursor;
@@ -9452,11 +9455,7 @@ function XlsxGrid({
     const currentScroller = event.currentTarget;
     cachedScrollerRectRef.current = null;
     gestureScrollerRectRef.current = null;
-    const paintedViewport = paintedDrawingViewportRef.current;
-    const shouldSyncDrawingViewportImmediately =
-      Math.abs(currentScroller.scrollLeft - paintedViewport.left) > CANVAS_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX
-      || Math.abs(currentScroller.scrollTop - paintedViewport.top) > CANVAS_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX;
-    syncDrawingViewport(currentScroller, { immediate: shouldSyncDrawingViewportImmediately });
+    syncDrawingViewport(currentScroller);
     if (
       currentScroller.scrollHeight - (currentScroller.scrollTop + currentScroller.clientHeight) <
       OPEN_GRID_VERTICAL_EDGE_PX
@@ -12567,10 +12566,8 @@ function XlsxGrid({
     rowPrefixSums,
     stickyTopByRow
   ]);
-  const scrollBodyViewportWidth = Math.max(0, drawingViewport.width - frozenPaneRight);
-  const scrollBodyViewportHeight = Math.max(0, drawingViewport.height - frozenPaneBottom);
-  const canvasScrollBufferX = Math.min(CANVAS_SCROLL_BUFFER_PX, scrollBodyViewportWidth);
-  const canvasScrollBufferY = Math.min(CANVAS_SCROLL_BUFFER_PX, scrollBodyViewportHeight);
+  const { size: scrollBodyViewportWidth, buffer: canvasScrollBufferX } = resolveCanvasScrollAxis(drawingViewport.width, frozenPaneRight);
+  const { size: scrollBodyViewportHeight, buffer: canvasScrollBufferY } = resolveCanvasScrollAxis(drawingViewport.height, frozenPaneBottom);
   const scrollBodyCanvasLeft = frozenPaneRight - canvasScrollBufferX;
   const scrollBodyCanvasTop = frozenPaneBottom - canvasScrollBufferY;
   const scrollBodyCanvasWidth = scrollBodyViewportWidth + canvasScrollBufferX * 2;
