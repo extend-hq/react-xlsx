@@ -127,6 +127,7 @@ type PlaygroundSettings = {
   allowHideInReadOnly: boolean;
   allowResizeInReadOnly: boolean;
   bandedRows: boolean;
+  copyVisibleCellsOnly: boolean;
   customHighlightStyle: boolean;
   documentDark: boolean;
   experimentalCanvas: boolean;
@@ -757,6 +758,7 @@ function DeveloperRibbon() {
         <ToggleRow checked={settings.useWorker} label="Use web workers" onCheckedChange={(value) => settings.set("useWorker", value)} />
         <ToggleRow checked={settings.allowFreezeInReadOnly} label="Freeze when read-only" onCheckedChange={value => settings.set("allowFreezeInReadOnly", value)} />
         <ToggleRow checked={settings.allowHideInReadOnly} label="Hide and unhide when read-only" onCheckedChange={value => settings.set("allowHideInReadOnly", value)} />
+        <ToggleRow checked={settings.copyVisibleCellsOnly} label="Copy visible cells only" onCheckedChange={value => settings.set("copyVisibleCellsOnly", value)} />
         <ToggleRow
           checked={settings.allowResizeInReadOnly}
           label="Resize when read-only"
@@ -1145,6 +1147,7 @@ const DEFAULT_SETTINGS: PlaygroundSettings = {
   allowHideInReadOnly: false,
   allowResizeInReadOnly: false,
   bandedRows: false,
+  copyVisibleCellsOnly: false,
   customHighlightStyle: false,
   documentDark: false,
   experimentalCanvas: true,
@@ -1184,6 +1187,7 @@ export function App() {
     allowFreezeInReadOnly: settings.allowFreezeInReadOnly,
     allowHideInReadOnly: settings.allowHideInReadOnly,
     allowResizeInReadOnly: settings.allowResizeInReadOnly,
+    copyVisibleCellsOnly: settings.copyVisibleCellsOnly,
     locale: settings.locale,
     readOnly: settings.readOnly,
     readOnlyAboveBytes: AUTO_READ_ONLY_THRESHOLD_BYTES,

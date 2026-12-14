@@ -1089,6 +1089,13 @@ export interface UseXlsxViewerControllerOptions {
   /** Allow session-only hiding and unhiding of rows and columns in read-only mode. Defaults to false. */
   allowHideInReadOnly?: boolean;
   /**
+   * Leaves hidden rows and columns out of copied cells, so a copy pastes only what the grid shows.
+   * By default a copy includes hidden rows and columns, as Excel does.
+   *
+   * @default false
+   */
+  copyVisibleCellsOnly?: boolean;
+  /**
    * Defers loading until `continueDeferredLoad()` is called when the file is larger than this byte threshold.
    * Set to `0` to parse immediately.
    *

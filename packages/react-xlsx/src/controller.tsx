@@ -1,4 +1,4 @@
-import { addSelectionRange, bandIndices, clipboardBands, resolveFreezePanesCell } from "./selection-ranges";
+import { addSelectionRange, bandIndices, clipboardBands, resolveFreezePanesCell, withoutHiddenBands } from "./selection-ranges";
 import { applyReadOnlyLayout, changedVisibilityRanges, nextVisibleIndex, type ReadOnlySheetLayout } from "./read-only-layout";
 import { createMergedRangeLookup } from "./merged-range-lookup";
 import { findIntersectingPivot, pivotWorkbook, readPivotTables } from "./pivots";
@@ -1313,6 +1313,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     allowFreezeInReadOnly = false,
     allowHideInReadOnly = false,
     allowResizeInReadOnly = false,
+    copyVisibleCellsOnly = false,
     deferLoadingAboveBytes = DEFAULT_DEFER_LOADING_ABOVE_BYTES,
     file,
     fileName,
@@ -2280,9 +2281,17 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     return worksheet.getFormulaAt(cell.row, cell.col) ?? "";
   }, [activeSheet, getActiveWorksheet, locale]);
 
+  const getCopiedBands = React.useCallback(() => {
+    const bands = clipboardBands(selectionRanges);
+    if (!bands || !copyVisibleCellsOnly || !activeSheet) return bands;
+    const rows = withoutHiddenBands(bands.rows, new Set(activeSheet.hiddenRows));
+    const cols = withoutHiddenBands(bands.cols, new Set(activeSheet.hiddenCols));
+    return rows.length && cols.length ? { rows, cols } : null;
+  }, [activeSheet, copyVisibleCellsOnly, selectionRanges]);
+
   const getClipboardData = React.useCallback((options?: XlsxCopyOptions): XlsxClipboardData | null => {
     const worksheet = getActiveWorksheet();
-    const bands = clipboardBands(selectionRanges);
+    const bands = getCopiedBands();
     if (!worksheet || !bands) return null;
     const formatCell = options?.formatCell ?? formatCopiedCellRef.current;
 
@@ -2420,7 +2429,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       structured: JSON.stringify(payload),
       text: rows.join("\n")
     };
-  }, [activeSheet, formatDisplayedCell, getActiveWorksheet, getStoredCellDisplayValue, selectionRanges]);
+  }, [activeSheet, formatDisplayedCell, getActiveWorksheet, getCopiedBands, getStoredCellDisplayValue]);
 
   React.useEffect(() => {
     if (!isWorkerBacked || !deferredMetadataSheet || !deferredMetadataCell) {
@@ -4550,7 +4559,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     }
 
     if (isWorkerBacked && activeSheet) {
-      const bands = clipboardBands(selectionRanges);
+      const bands = getCopiedBands();
       if (!bands) return false;
       const formatCell = options?.formatCell ?? formatCopiedCellRef.current;
       const textPromise = (async () => {
@@ -4635,7 +4644,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
 
     await navigator.clipboard.writeText(clipboardData.text);
     return true;
-  }, [activeSheet, formatDisplayedCell, getClipboardData, getRowsBatchAsync, isWorkerBacked, selectionRanges]);
+  }, [activeSheet, formatDisplayedCell, getClipboardData, getCopiedBands, getRowsBatchAsync, isWorkerBacked]);
 
   const pasteFromClipboard = React.useCallback<XlsxViewerController["pasteFromClipboard"]>(async (clipboardData) => {
     if (readOnly) return false;
