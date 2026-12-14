@@ -9,52 +9,86 @@ import {
 import type { XlsxViewerController } from "@extend-ai/react-xlsx";
 import { loadHarness } from "./harness";
 import { loadSettings, modelConfig, saveSettings, type AgentKeys, type AgentSettings } from "./settings";
-import type { AgentConversation, AgentTurnEvent } from "./types";
+import {
+  AgentHarnessError,
+  type AgentConversation,
+  type AgentErrorKind,
+  type AgentTurnEvent,
+} from "./types";
 import { withEditHistory, type EditTurn } from "./outcomes";
 import type { WorkbookRequest } from "./actions";
 
-interface ToolActivity {
+export interface ToolActivity {
+  inputText: string;
   id: string;
   name: string;
   input?: unknown;
   result?: string;
+  proposed?: number;
   page?: XlsxReadResult;
   failed?: boolean;
   writing?: XlsxLiveEdit[];
   refused?: XlsxEditRefusal[];
 }
 
-interface Turn extends EditTurn {
+type ChatPart = { type: "text" | "reasoning"; text: string } | { type: "tool"; index: number };
+
+export interface Turn extends EditTurn {
   prompt: string;
+  reviewed?: boolean;
   model: string;
-  text: string;
-  reasoning: string;
+  parts: ChatPart[];
+  failure?: { kind: AgentErrorKind; message: string };
   tools: ToolActivity[];
   usage?: { inputTokens: number; outputTokens: number };
 }
 
 function applyEvent(turn: Turn, event: AgentTurnEvent): Turn {
   if (event.type === "usage") return { ...turn, usage: event };
-  if (event.type === "text") return { ...turn, text: turn.text + event.delta };
-  if (event.type === "reasoning") return { ...turn, reasoning: turn.reasoning + event.delta };
+  if (event.type === "text" || event.type === "reasoning") {
+    const last = turn.parts.at(-1);
+    const parts = turn.parts.slice();
+    if (last && last.type === event.type) {
+      parts[parts.length - 1] = { ...last, text: last.text + event.delta };
+    } else {
+      parts.push({ type: event.type, text: event.delta });
+    }
+    return { ...turn, parts };
+  }
   if (event.type === "tool-start")
-    return { ...turn, tools: [...turn.tools, { id: event.id, name: event.name }] };
-  if (event.type !== "tool-input" && event.type !== "tool-result" && event.type !== "tool-abandoned")
-    return turn;
+    return {
+      ...turn,
+      parts: [...turn.parts, { type: "tool", index: turn.tools.length }],
+      tools: [...turn.tools, { id: event.id, name: event.name, inputText: "" }],
+    };
+  if (event.type === "tool-input-delta")
+    return {
+      ...turn,
+      tools: turn.tools.map((tool) =>
+        tool.id === event.id ? { ...tool, inputText: tool.inputText + event.delta } : tool
+      ),
+    };
   const update =
     event.type === "tool-input"
-      ? { input: event.input }
+      ? { input: event.input, inputText: "" }
       : event.type === "tool-result"
       ? {
           result: event.result.content.map((part) => part.text).join("\n"),
           failed: !!event.result.isError,
+          proposed:
+            typeof event.result.structuredContent?.proposed === "number"
+              ? event.result.structuredContent.proposed
+              : undefined,
           refused: event.result.structuredContent?.refused as XlsxEditRefusal[] | undefined,
           page: Array.isArray(event.result.structuredContent?.cells)
             ? (event.result.structuredContent as XlsxReadResult)
             : undefined,
         }
       : { result: "Stopped", failed: true };
-  return { ...turn, tools: turn.tools.map((tool) => (tool.id === event.id ? { ...tool, ...update } : tool)) };
+  return {
+    ...turn,
+    tools: turn.tools.map((tool) => (tool.id === event.id ? { ...tool, ...update } : tool)),
+  };
 }
 
 const emptySubscribe = () => () => {};
@@ -115,7 +149,8 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
       if (!("cell" in edit) || edit.sheet !== controller.activeSheet?.name) continue;
       const key = edit.cell.row + ":" + edit.cell.col;
       const cell = cells.get(key) ?? { backgroundColor: "rgba(16, 150, 100, 0.18)" };
-      if (edit.kind === "fill") cell.backgroundColor = edit.color === "none" ? "transparent" : "#" + edit.color;
+      if (edit.kind === "fill")
+        cell.backgroundColor = edit.color === "none" ? "transparent" : "#" + edit.color;
       if (edit.kind === "formula") cell.text = edit.text.startsWith("=") ? edit.text : "=" + edit.text;
       if (edit.kind === "value") cell.text = edit.text;
       cells.set(key, cell);
@@ -125,7 +160,9 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
   const [running, setRunning] = React.useState(false);
   const [error, setError] = React.useState("");
   const active = React.useRef<AbortController | null>(null);
-  const conversation = React.useRef<{ key: string; chat: AgentConversation; firstTurn: number } | null>(null);
+  const conversation = React.useRef<{ key: string; chat: AgentConversation; firstTurn: number } | null>(
+    null
+  );
   const config = modelConfig(settings, keys);
   const ready = Boolean(config.model && (config.apiKey || config.baseURL));
 
@@ -198,12 +235,22 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
         prompt,
         editRequested: intent?.review,
         model: config.model,
-        text: "",
-        reasoning: "",
+        parts: [],
         tools: [],
       },
     ]);
+    let pending: AgentTurnEvent[] = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      if (!pending.length) return;
+      const batch = pending;
+      pending = [];
+      if (active.current === abort) update(id, (turn) => batch.reduce(applyEvent, turn));
+    };
     const unsubscribe = kit.stream.subscribe(() => {
+      flush();
       const writing = kit.stream.getWriting();
       update(id, (turn) => ({
         ...turn,
@@ -227,7 +274,7 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
         context: withEditHistory(kit.getContext(), turns.slice(conversation.current.firstTurn), store),
         system:
           kit.instructions +
-          " The workbook's recentEditsNewestFirst is the authoritative decision history. It overrides previous assistant replies and tool results. Proposed edits wait for Keep. Stale, discarded, skipped, undone or failed edits are not applied. Report only the applied subset. Use xlsx_read with view committed for saved values. An open proposal is a preview until the user keeps it. Answer status questions without editing.",
+          " The workbook's recentEditsNewestFirst is the authoritative decision history. It overrides previous assistant replies and tool results. Proposed edits wait for acceptance. Stale, discarded, skipped, undone or failed edits are not applied. Report only the applied subset. Use xlsx_read with view committed for saved values. An open proposal is a preview until the user accepts it. Answer status questions without editing.",
         prompt,
         get tools() {
           return tools;
@@ -236,7 +283,12 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
         signal: abort.signal,
         onEvent(event) {
           if (active.current !== abort) return;
-          if (event.type !== "tool-input-delta") update(id, (turn) => applyEvent(turn, event));
+          pending.push(event);
+          if (event.type === "text" || event.type === "reasoning" || event.type === "tool-input-delta") {
+            timer ??= setTimeout(flush, 32);
+          } else {
+            flush();
+          }
           if (event.type === "tool-result") {
             tools = kit.toolsForRetry(event.result);
             const refused = event.result.structuredContent?.refused;
@@ -245,6 +297,7 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
           if (settings.streamEdits && "id" in event) kit.stream.handle(event);
         },
       });
+      flush();
       abort.signal.throwIfAborted();
       const proposal = kit.getProposal();
       let status: string | undefined;
@@ -262,13 +315,26 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
       } else if (proposal && !(settings.proposeEdits || intent?.review)) {
         await proposal.accept();
       }
-      update(id, (turn) => ({ ...turn, status, proposal: stopReason === "done" ? proposal : undefined }));
+      update(id, (turn) => ({
+        ...turn,
+        status,
+        reviewed: proposal?.status === "open",
+        proposal: stopReason === "done" ? proposal : undefined,
+      }));
     } catch (cause) {
+      flush();
       kit.getProposal()?.discard();
       update(id, (turn) => ({
         ...turn,
         proposal: undefined,
-        status: abort.signal.aborted ? "Stopped" : cause instanceof Error ? cause.message : String(cause),
+        ...(abort.signal.aborted
+          ? { status: "Stopped" }
+          : {
+              failure: {
+                kind: cause instanceof AgentHarnessError ? cause.kind : "other",
+                message: cause instanceof Error ? cause.message : String(cause),
+              },
+            }),
       }));
     } finally {
       kit.stream.settle();
@@ -288,6 +354,36 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
     setRequest(intent);
     if (ready && !compose) void send(intent.prompt, intent);
   }
+  const { revision } = controller;
+  const sheet = controller.activeSheet?.name;
+  const undoTurnId = controller.canUndo ? controller.undoTurnId : undefined;
+  const redoTurnId = controller.canRedo ? controller.redoTurnId : undefined;
+  const controls = React.useMemo(
+    () => ({
+      revision,
+      sheet,
+      undoTurnId,
+      redoTurnId,
+      running,
+      redoTurn(id: string) {
+        const c = latest.current;
+        if (!active.current && c.canRedo && c.redoTurnId === id) c.redo();
+      },
+      undoTurn(id: string) {
+        const c = latest.current;
+        if (!active.current && c.canUndo && c.undoTurnId === id) c.undo();
+      },
+      reveal(sheet: string, cell: { row: number; col: number }) {
+        setError("");
+        try {
+          store.reveal?.(sheet, { start: cell, end: cell });
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+        }
+      },
+    }),
+    [revision, sheet, undoTurnId, redoTurnId, running, store]
+  );
   return {
     open,
     setOpen,
@@ -305,26 +401,7 @@ export function useWorkbookChat(controller: XlsxViewerController, source: unknow
     reset,
     startAction,
     previewCells,
-    revision: controller.revision,
-    sheet: controller.activeSheet?.name,
-    undoTurnId: controller.canUndo ? controller.undoTurnId : undefined,
-    redoTurnId: controller.canRedo ? controller.redoTurnId : undefined,
-    redoTurn(id: string) {
-      const c = latest.current;
-      if (!active.current && c.canRedo && c.redoTurnId === id) c.redo();
-    },
-    undoTurn(id: string) {
-      const c = latest.current;
-      if (!active.current && c.canUndo && c.undoTurnId === id) c.undo();
-    },
-    reveal(sheet: string, cell: { row: number; col: number }) {
-      setError("");
-      try {
-        store.reveal?.(sheet, { start: cell, end: cell });
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
-      }
-    },
+    controls,
     request,
     clearRequest() {
       setRequest(undefined);

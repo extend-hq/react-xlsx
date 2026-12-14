@@ -1,4 +1,5 @@
-import { ChevronDown } from "lucide-react";
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "@/components/ui/menu";
 import { themes, useChangeSkin, useSkin, type SkinName } from "./skin";
 
@@ -24,7 +25,7 @@ export function ThemeMenu() {
       >
         <Swatch name={name} />
         <span data-theme-name="">{themes[name]}</span>
-        <ChevronDown aria-hidden="true" />
+        <HugeiconsIcon icon={ArrowDown01Icon} aria-hidden="true" />
       </MenuTrigger>
       <MenuPopup align="end" sideOffset={7} data-theme-menu="" aria-label="Theme">
         <MenuRadioGroup

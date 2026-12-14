@@ -148,11 +148,7 @@ function renderInline(text: string, keyPrefix = ""): React.ReactNode[] {
       break;
     }
     // An underscore inside a word is part of the word: snake_case, a_b_c.
-    if (
-      match[7] === "_" &&
-      match.index > 0 &&
-      /[\p{L}\p{N}]/u.test(rest[match.index - 1]!)
-    ) {
+    if (match[7] === "_" && match.index > 0 && /[\p{L}\p{N}]/u.test(rest[match.index - 1]!)) {
       nodes.push(rest.slice(0, match.index + 1));
       rest = rest.slice(match.index + 1);
       continue;
@@ -164,10 +160,7 @@ function renderInline(text: string, keyPrefix = ""): React.ReactNode[] {
     count += 1;
     if (match[1] !== undefined) {
       nodes.push(
-        <code
-          className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.85em]"
-          key={key}
-        >
+        <code className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.85em]" key={key}>
           {match[2]!.replace(/^ (.*) $/s, "$1")}
         </code>
       );
@@ -185,9 +178,7 @@ function renderInline(text: string, keyPrefix = ""): React.ReactNode[] {
             {renderInline(match[3], `${key}-`)}
           </a>
         ) : (
-          <React.Fragment key={key}>
-            {renderInline(match[3], `${key}-`)}
-          </React.Fragment>
+          <React.Fragment key={key}>{renderInline(match[3], `${key}-`)}</React.Fragment>
         )
       );
     } else if (match[5] !== undefined) {
@@ -217,20 +208,44 @@ const HEADING_CLASSES = [
   "text-sm font-medium",
 ];
 
+const segmenter =
+  typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "word" })
+    : undefined;
+
+function streamingTextPrefix(text: string, shown = 0): string {
+  if (!text || /\s$/u.test(text)) return text;
+  const last = segmenter?.segment(text).containing(text.length - 1);
+  const start = last
+    ? last.isWordLike
+      ? last.index
+      : text.length
+    : (/[\p{L}\p{M}\p{N}_]+$/u.exec(text)?.index ?? text.length);
+  let end = start + Math.floor((text.length - start) / 48) * 48;
+  if (end > 0 && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+  return text.slice(0, Math.max(shown, end));
+}
+
 export const Markdown = React.memo(function Markdown({
   text,
   className,
+  streaming = false,
 }: {
+  streaming?: boolean;
   text: string;
   className?: string;
 }): React.ReactElement {
-  const blocks = React.useMemo(() => parseBlocks(text), [text]);
+  const previous = React.useRef("");
+  const visibleText = streaming
+    ? streamingTextPrefix(text, text.startsWith(previous.current) ? previous.current.length : 0)
+    : text;
+  React.useLayoutEffect(() => {
+    previous.current = visibleText;
+  }, [visibleText]);
+  const blocks = React.useMemo(() => parseBlocks(visibleText), [visibleText]);
   return (
     <div
-      className={cn(
-        "flex min-w-0 flex-col gap-2.5 text-sm leading-relaxed wrap-break-word",
-        className
-      )}
+      className={cn("flex min-w-0 flex-col gap-2.5 text-sm leading-relaxed wrap-break-word", className)}
     >
       {blocks.map((block, index) => {
         switch (block.type) {
@@ -256,10 +271,7 @@ export const Markdown = React.memo(function Markdown({
             );
           case "quote":
             return (
-              <blockquote
-                className="border-s-2 ps-3 text-muted-foreground"
-                key={index}
-              >
+              <blockquote className="border-s-2 ps-3 text-muted-foreground" key={index}>
                 <Markdown text={block.text} />
               </blockquote>
             );
@@ -267,14 +279,9 @@ export const Markdown = React.memo(function Markdown({
             const List = block.ordered ? "ol" : "ul";
             return (
               <List
-                className={cn(
-                  "flex flex-col gap-1 ps-5",
-                  block.ordered ? "list-decimal" : "list-disc"
-                )}
+                className={cn("flex flex-col gap-1 ps-5", block.ordered ? "list-decimal" : "list-disc")}
                 key={index}
-                {...(block.ordered && block.start !== 1
-                  ? { start: block.start }
-                  : {})}
+                {...(block.ordered && block.start !== 1 ? { start: block.start } : {})}
               >
                 {block.items.map((item, itemIndex) => (
                   <li className="ps-0.5 marker:text-muted-foreground" key={itemIndex}>

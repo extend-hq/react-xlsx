@@ -150,7 +150,7 @@ export const DEFAULT_SETTINGS: AgentSettings = {
   openaiApi: "auto",
   proposeEdits: false,
   streamEdits: true,
-  followEdits: true,
+  followEdits: false,
 };
 
 const SETTINGS_KEY = "react-xlsx-playground.agent.settings";
@@ -224,7 +224,7 @@ export function loadSettings(): AgentSettings {
         : "auto",
     proposeEdits: stored.proposeEdits === true,
     streamEdits: stored.streamEdits !== false,
-    followEdits: stored.followEdits !== false,
+    followEdits: stored.followEdits === true,
   });
 }
 
