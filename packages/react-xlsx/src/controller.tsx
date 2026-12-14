@@ -1,6 +1,7 @@
 import type { XlsxAgentOperation } from "./agent/commands";
 import { applyWorkbookCommands } from "./agent/package";
 import type { CellChange } from "./cell-package";
+import { preservesSheetBounds, workbookHasFormulas, type ValueEdit } from "./value-edit";
 import { addSelectionRange, bandIndices, clipboardBands, resolveFreezePanesCell } from "./selection-ranges";
 import { applyReadOnlyLayout, changedVisibilityRanges, nextVisibleIndex, type ReadOnlySheetLayout } from "./read-only-layout";
 import { createMergedRangeLookup } from "./merged-range-lookup";
@@ -22,7 +23,7 @@ import * as React from "react";
 import { XlsxFileSizeLimitExceededError } from "./errors";
 export { XlsxFileSizeLimitExceededError } from "./errors";
 import type { DrawingAnchor as DukeDrawingAnchor, DrawingColor as DukeDrawingColor, DrawingInput as DukeDrawingInput, DrawingRunFont as DukeDrawingRunFont, DrawingText as DukeDrawingText, FormControlDrawing as DukeFormControlDrawing, FormControlKind as DukeFormControlKind, FormControlKindInput as DukeFormControlKindInput, Workbook } from "./duke-sheets/generated/duke_sheets_wasm.js";
-import { applyChartSeriesFormula, buildChartSeriesFormula, refreshChartRenderSource, loadWorkbookChartAssets, updateWorkbookChartAnchor, updateWorkbookChartDefinition, type WorkbookChartAssets } from "./charts";
+import { applyChartSeriesFormula, buildChartSeriesFormula, refreshChartRenderSource, loadWorkbookChartAssets, reusableChartsAfterValueEdit, updateWorkbookChartAnchor, updateWorkbookChartDefinition, type WorkbookChartAssets } from "./charts";
 import { resolveWorkbookColor, resolveWorkbookFillStyle } from "./colors";
 import { pxToOfficeColumnWidth, pxToSheetColumnWidth, rectToImageAnchor, refreshWorkbookFormControls, resolveContentSheetAxisPixels, resolveWorksheetDefaultColumnWidthPixels, resolveWorksheetDefaultRowHeightPixels, resolveWorksheetMergeMetadata, resolveSheetColumnWidthPixels, resolveRenderedSheetAxisPixels, resolveSheetRowHeightPixels, resizeImageRect, revokeWorkbookImageAssets, updateWorkbookImageAnchor, xlsxAnchorToDukeDrawingAnchor, type WorkbookImageAssets, type WorkbookImageSheetOrigin } from "./images";
 import { safeCalculate, tryRecalculate } from "./safe-calculate";
@@ -1377,7 +1378,11 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
   const [selectedImageId, setSelectedImageId] = React.useState<string | null>(null);
   const workbookIdentity = React.useMemo(() => ({}), [file, src]);
   const packageBase = React.useRef<Uint8Array | undefined>(undefined);
-  const [revision, setRevision] = React.useState(0);
+  const [{ revision, valueEdit }, advanceRevision] = React.useReducer(
+    (current: { revision: number; valueEdit: ValueEdit | null }, edit: ValueEdit | null | "reset") =>
+      edit === "reset" ? { revision: 0, valueEdit: null } : { revision: current.revision + 1, valueEdit: edit },
+    { revision: 0, valueEdit: null }
+  );
   const revisionListeners = React.useRef(new Set<() => void>());
   const subscribeToRevision = React.useCallback((listener: () => void) => {
     const listeners = revisionListeners.current;
@@ -1554,7 +1559,19 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     setIsLoading(false);
   }, [getWorkerClient, requestedReadOnly, setChartAssets, setImageAssets, shouldForceReadOnlyForBuffer, showHiddenSheets, skipXmlParsing, useWorker]);
 
-  const refreshWorkbookState = React.useCallback((targetWorkbook: Workbook) => {
+  const refreshCharts = React.useCallback((
+    target: Workbook,
+    targetSheets: XlsxSheetData[],
+    reusable?: ReadonlyMap<string, XlsxChart>
+  ) => {
+    if (reusable && chartAssetsRef.current?.chartsByWorkbookSheetIndex.every(list =>
+      list.every(chart => chart.chartPath && reusable.get(chart.chartPath) === chart))) return;
+    setChartAssets(loadWorkbookChartAssets(
+      target, imageAssetsRef.current, buildVisibleSheetIndexMap(targetSheets), showHiddenSheets, reusable
+    ));
+  }, [setChartAssets, showHiddenSheets]);
+
+  const refreshWorkbookState = React.useCallback((targetWorkbook: Workbook, reusable?: ReadonlyMap<string, XlsxChart>) => {
     setPivotTables(readPivotTables(targetWorkbook));
     const currentFormControls = imageAssetsRef.current?.formControlsByWorkbookSheetIndex ?? [];
     const nextFormControls = refreshWorkbookFormControls(
@@ -1576,16 +1593,34 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       showHiddenSheets
     );
     setSheets(nextSheets);
-    setChartAssets(
-      loadWorkbookChartAssets(
-        targetWorkbook,
-        imageAssetsRef.current,
-        buildVisibleSheetIndexMap(nextSheets),
-        showHiddenSheets
-      )
-    );
-    setRevision((current) => current + 1);
-  }, [setChartAssets, showHiddenSheets]);
+    refreshCharts(targetWorkbook, nextSheets, reusable);
+    advanceRevision(null);
+  }, [refreshCharts, showHiddenSheets]);
+
+  const refreshCellValue = React.useCallback((
+    target: Workbook,
+    sheet: XlsxSheetData | null | undefined,
+    cell: XlsxCellAddress,
+    before: CellMutationState,
+    after: CellMutationState
+  ) => {
+    const images = imageAssetsRef.current;
+    const charts = chartAssetsRef.current;
+    if (!sheet || !images || !charts || before.formula || after.formula || workbookHasFormulas(target)) {
+      refreshWorkbookState(target);
+      return;
+    }
+
+    const reusable = reusableChartsAfterValueEdit(charts, images, sheet, cell);
+    if (!preservesSheetBounds(sheet, cell, before.value, after.value) || pivotTables.length
+      || images.formControlsByWorkbookSheetIndex.some(controls => controls.length)) {
+      refreshWorkbookState(target, reusable);
+      return;
+    }
+
+    refreshCharts(target, sheets, reusable);
+    advanceRevision({ ...cell, workbookSheetIndex: sheet.workbookSheetIndex });
+  }, [pivotTables.length, refreshCharts, refreshWorkbookState, sheets]);
 
   React.useEffect(() => () => {
     releaseXmlRecordsRef.current?.();
@@ -1633,7 +1668,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       setWorkerCellSnapshotRevision(0);
       setSortState(null);
       setZoomScaleOverridesByTabId({});
-      setRevision(0);
+      advanceRevision("reset");
       return;
     }
 
@@ -1664,7 +1699,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     setWorkerCellSnapshotRevision(0);
     setSortState(null);
     setZoomScaleOverridesByTabId({});
-    setRevision(0);
+    advanceRevision("reset");
     disposeWorkerClient();
 
     void resolveWorkbookBuffer({ file, src }, abortController.signal)
@@ -1734,8 +1769,10 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
   const activeSheet = activeTab?.kind === "sheet"
     ? sheets[activeTab.sheetIndex ?? -1] ?? null
     : null;
-  const deferredMetadataCell = React.useDeferredValue(activeCell);
-  const deferredMetadataSheet = React.useDeferredValue(activeSheet);
+  const workerCell = React.useDeferredValue(isWorkerBacked ? activeCell : null);
+  const workerSheet = React.useDeferredValue(isWorkerBacked ? activeSheet : null);
+  const deferredMetadataCell = isWorkerBacked ? workerCell : activeCell;
+  const deferredMetadataSheet = isWorkerBacked ? workerSheet : activeSheet;
   const activeZoomTabKey = activeTab?.id ?? DEFAULT_ZOOM_TAB_KEY;
   const defaultZoomScale = React.useMemo(
     () => resolveDefaultZoomScale(activeTab, activeSheet),
@@ -2603,11 +2640,11 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     setSelectionRanges(entry.selectionRanges);
     setSortState(entry.sortState);
     selectionAnchorRef.current = entry.selectionRanges.at(-1)?.start ?? entry.activeCell;
-    setRevision((current) => current + 1);
+    advanceRevision(null);
   }, [setChartAssets, setImageAssets]);
 
   const applyCellEditHistoryEntry = React.useCallback((
-    entry: CellEditHistoryEntry,
+    entry: CellEditHistoryEntry & { changes?: CellChange[] },
     direction: "undo" | "redo"
   ) => {
     if (!workbook) {
@@ -2621,7 +2658,11 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     isApplyingHistoryRef.current = true;
     applyCellMutationState(worksheet, entry.cell, targetState);
     maybeRecalculateWorkbook(workbook);
-    refreshWorkbookState(workbook);
+    if (entry.changes?.[0]?.kind === "value") {
+      refreshCellValue(workbook, sheets[visibleSheetIndex], entry.cell, entry.before, entry.after);
+    } else {
+      refreshWorkbookState(workbook);
+    }
 
     const nextActiveCell = direction === "undo" ? entry.activeCellBefore : entry.activeCellAfter;
     const nextSelection = direction === "undo" ? entry.selectionBefore : entry.selectionAfter;
@@ -2632,7 +2673,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     setSelectionRanges(nextSelection);
     selectionAnchorRef.current = nextSelection.at(-1)?.start ?? nextActiveCell;
     isApplyingHistoryRef.current = false;
-  }, [maybeRecalculateWorkbook, refreshWorkbookState, sheets, workbook]);
+  }, [maybeRecalculateWorkbook, refreshCellValue, refreshWorkbookState, sheets, workbook]);
 
   const applyRangeEditHistoryEntry = React.useCallback((
     entry: RangeEditHistoryEntry,
@@ -3232,7 +3273,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
         ? { ...sheet, rowHeightOverridesPx: overrides, rowHeights: sizes }
         : { ...sheet, colWidthOverridesPx: overrides, colWidths: sizes };
     }));
-    setRevision(current => current + 1);
+    advanceRevision(null);
   }, [activeSheet]);
 
   const canChangeVisibility = Boolean(activeSheet && !isLoading && (readOnly ? allowHideInReadOnly : workbook));
@@ -3468,7 +3509,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     setChartsByWorkbookSheetIndex((current) => current.map((sheetCharts) => (
       sheetCharts.map((chart) => chart.id === id ? { ...chart, anchor: nextAnchor } : chart)
     )));
-    setRevision((current) => current + 1);
+    advanceRevision(null);
   }, [
     activeSheet,
     commitPivotMutation,
@@ -3506,7 +3547,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     }
 
     setImagesByWorkbookSheetIndex([...imageAssetsRef.current.imagesByWorkbookSheetIndex]);
-    setRevision((current) => current + 1);
+    advanceRevision(null);
   }, [
     activeSheet,
     getColumnWidthPx,
@@ -3838,7 +3879,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     setShapesByWorkbookSheetIndex(assets.shapesByWorkbookSheetIndex);
     setFormControlsByWorkbookSheetIndex(assets.formControlsByWorkbookSheetIndex);
     setChartsByWorkbookSheetIndex(charts.chartsByWorkbookSheetIndex);
-    setRevision(current => current + 1);
+    advanceRevision(null);
     return true;
   }, [ensureChartAssetsHydrated, getChartById, getImageById, readOnly, recordHistoryBeforeMutation, sheets, workbook]);
 
@@ -3875,7 +3916,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     charts.chartsByWorkbookSheetIndex = charts.chartsByWorkbookSheetIndex.map(items => items.map(item => item.id === id ? nextChart : item));
     setChartsByWorkbookSheetIndex(charts.chartsByWorkbookSheetIndex);
     setSelectedChartElement({ kind: "chart", chartId: id });
-    setRevision(current => current + 1);
+    advanceRevision(null);
     return true;
   }, [commitPivotMutation, ensureChartAssetsHydrated, getChartById, readOnly, recordHistoryBeforeMutation, sheets, workbook]);
 
@@ -3915,7 +3956,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
         return imageAssetsRef.current ? refreshChartRenderSource(nextChart, imageAssetsRef.current, workbook) : nextChart;
       })
     )));
-    setRevision((current) => current + 1);
+    advanceRevision(null);
   }, [commitPivotMutation, ensureChartAssetsHydrated, getChartById, readOnly, recordHistoryBeforeMutation, sheets, workbook]);
 
   const setChartSeriesFormula = React.useCallback((chartId: string, seriesIndex: number, formula: string) => {
@@ -4068,9 +4109,9 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       return;
     }
     maybeRecalculateWorkbook(workbook);
-    refreshWorkbookState(workbook);
+    refreshCellValue(workbook, activeSheet, cell, before, after);
     recordCellEditHistory(cell, before, after, "value");
-  }, [getPivotTableAtCell, captureCellMutationState, getActiveWorksheet, getStoredCellDisplayValue, locale, maybeRecalculateWorkbook, readOnly, recordCellEditHistory, refreshWorkbookState, workbook]);
+  }, [getPivotTableAtCell, captureCellMutationState, getActiveWorksheet, getStoredCellDisplayValue, locale, maybeRecalculateWorkbook, readOnly, recordCellEditHistory, refreshCellValue, activeSheet, workbook]);
 
   const setCellFormula = React.useCallback((cell: XlsxCellAddress, formula: string) => {
     const worksheet = getActiveWorksheet();
@@ -4418,7 +4459,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     if (nextTabIndex >= 0) {
       setActiveTabIndexState(nextTabIndex);
     }
-    setRevision((current) => current + 1);
+    advanceRevision(null);
   }, [readOnly, recordHistoryBeforeMutation, setChartAssets, workbook]);
 
   const removeActiveSheet = React.useCallback(() => {
@@ -4455,7 +4496,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       setChartAssets(loadWorkbookChartAssets(workbook, imageAssetsRef.current, buildVisibleSheetIndexMap(nextSheets), showHiddenSheets));
     }
     setActiveSheetIndexState((current) => Math.max(0, Math.min(current, nextSheets.length - 1)));
-    setRevision((current) => current + 1);
+    advanceRevision(null);
   }, [activeSheet, readOnly, recordHistoryBeforeMutation, setChartAssets, workbook]);
 
   const defineNamedRange = React.useCallback((name: string, range?: XlsxCellRange | null) => {
@@ -4475,7 +4516,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
 
     recordHistoryBeforeMutation();
     workbook.defineName(trimmed, rangeToA1(targetRange));
-    setRevision((current) => current + 1);
+    advanceRevision(null);
   }, [readOnly, recordHistoryBeforeMutation, selection, selectionRanges, workbook]);
 
   const pasteText = React.useCallback((text: string) => {
@@ -4954,6 +4995,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       redo,
       resetZoom,
       revision,
+      valueEdit,
       resizeChartBy,
       resizeImageBy,
       frozenPanes: activeSheet?.freezePanes ?? null,
@@ -5118,6 +5160,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       recalculate,
       redo,
       revision,
+      valueEdit,
       resizeChartBy,
       resizeImageBy,
       canChangeFreezePanes,
