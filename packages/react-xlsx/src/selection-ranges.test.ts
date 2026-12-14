@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addSelectionRange, bandIndices, clipboardBands, resolveFreezePanesCell, selectionCoversRange, subtractRange } from "./selection-ranges.ts";
+import { addSelectionRange, bandIndices, clipboardBands, resolveFreezePanesCell, selectionCoversRange, subtractRange, withoutHiddenBands } from "./selection-ranges.ts";
 
 const rows = (start: number, end = start) => ({ start: { row: start, col: 0 }, end: { row: end, col: 9 } });
 const cols = (start: number, end = start) => ({ start: { row: 0, col: start }, end: { row: 9, col: end } });
@@ -36,4 +36,14 @@ test("copying separated headers compacts selected indices in worksheet order", (
   assert.deepEqual([...bandIndices(columnBands.cols)].map(({ index, offset }) => [index, offset]), [[2, 0], [5, 1], [6, 2]]);
   const rowBands = clipboardBands([rows(8), rows(1, 2)])!;
   assert.deepEqual([...bandIndices(rowBands.rows)].map(({ index }) => index), [1, 2, 8]);
+});
+
+test("copying visible cells only splits bands around hidden indices", () => {
+  const visible = withoutHiddenBands([{ start: 0, end: 9 }], new Set([0, 3, 4, 9, 12]));
+  assert.deepEqual(visible, [{ start: 1, end: 2 }, { start: 5, end: 8 }]);
+  assert.deepEqual([...bandIndices(visible)].map(({ index, offset, remaining }) => [index, offset, remaining]),
+    [[1, 0, 2], [2, 1, 1], [5, 2, 4], [6, 3, 3], [7, 4, 2], [8, 5, 1]]);
+  assert.deepEqual(withoutHiddenBands([{ start: 2, end: 3 }, { start: 6, end: 6 }], new Set([6])), [{ start: 2, end: 3 }]);
+  assert.deepEqual(withoutHiddenBands([{ start: 2, end: 3 }], new Set([2, 3])), []);
+  assert.deepEqual(withoutHiddenBands([{ start: 2, end: 3 }], new Set()), [{ start: 2, end: 3 }]);
 });

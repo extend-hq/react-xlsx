@@ -49,7 +49,22 @@ export function clipboardBands(areas: readonly XlsxCellRange[]) {
   return null;
 }
 
-export function* bandIndices(bands: readonly { start: number; end: number }[]) {
+type ClipboardBand = { start: number; end: number };
+
+export function withoutHiddenBands(bands: readonly ClipboardBand[], hidden: ReadonlySet<number>) {
+  const visible: ClipboardBand[] = [];
+  for (const band of bands) {
+    let start = band.start;
+    for (let index = band.start; index <= band.end + 1; index++) {
+      if (index <= band.end && !hidden.has(index)) continue;
+      if (start < index) visible.push({ start, end: index - 1 });
+      start = index + 1;
+    }
+  }
+  return visible;
+}
+
+export function* bandIndices(bands: readonly ClipboardBand[]) {
   let offset = 0;
   for (const band of bands) {
     for (let index = band.start; index <= band.end; index++) {
