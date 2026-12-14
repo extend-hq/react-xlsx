@@ -105,3 +105,19 @@ export function parseXlsxRange(reference: string): XlsxParsedRange | null {
   }
   return null;
 }
+
+function columnLabel(col: number): string {
+  let label = "";
+  let nextValue = col;
+
+  while (nextValue >= 0) {
+    label = String.fromCharCode(65 + (nextValue % 26)) + label;
+    nextValue = Math.floor(nextValue / 26) - 1;
+  }
+
+  return label;
+}
+
+export function cellAddressToA1(cell: XlsxCellAddress): string {
+  return `${columnLabel(cell.col)}${cell.row + 1}`;
+}

@@ -15,7 +15,8 @@ import {
 } from "@tanstack/react-virtual";
 import { resolveBuiltinTableStyle } from "./builtin-table-styles";
 import { resolveCellTextClipOverscan } from "./cell-text-clip";
-import { growScrollDisplayLimit, minimumVisibleExtent } from "./scroll-display-limit";
+import { coversRows, growScrollDisplayLimit, minimumVisibleExtent, resolveCanvasScrollAxis, viewportRowWindows, type RowWindow } from "./scroll-display-limit";
+import { resolveFrozenAxisLayout } from "./frozen-axis-layout";
 import { expandHighlightedRange, getHighlightAxisExtent, getHighlightScrollOffset } from "./range-highlight";
 import { CellEditor } from "./cell-editor";
 import { CellEditorOverlay } from "./cell-editor-overlay";
@@ -28,6 +29,7 @@ import { getCellGeneralAlignment, type CellGeneralAlignment } from "./cell-align
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from "./range-reference";
 import { resolveWorkbookColor, resolveWorkbookFillStyle } from "./colors";
 import { useXlsxViewerController, XlsxFileSizeLimitExceededError } from "./controller";
+import type { ValueEdit } from "./value-edit";
 import { HiddenRangeMarker, hiddenRangeEnds } from "./hidden-range-marker";
 import { HeaderSizeDialog } from "./header-size-dialog";
 import { menuStyles, resolveMenuPaletteStyle, XlsxContextMenu } from "./context-menu";
@@ -131,9 +133,8 @@ const IMAGE_HANDLE_SIZE_PX = 10;
 const HEADER_RESIZE_HANDLE_PX = 8;
 const RESIZE_DRAG_THRESHOLD_PX = 3;
 const CANVAS_VIEWPORT_OVERSCAN_PX = 480;
-const CANVAS_SCROLL_BUFFER_PX = 480;
-const CANVAS_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX = CANVAS_SCROLL_BUFFER_PX - 96;
-const CANVAS_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX = CANVAS_SCROLL_BUFFER_PX * 1.5;
+const DOM_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX = 384;
+const DOM_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX = 720;
 const CANVAS_DIRTY_CELL_CULL_MARGIN_PX = CANVAS_VIEWPORT_OVERSCAN_PX * 2;
 const THUMBNAIL_DEFAULT_MAX_DIMENSION = 192;
 const THUMBNAIL_FALLBACK_ROWS = 12;
@@ -1295,15 +1296,9 @@ type BatchedCellData = {
   value: string;
 };
 
-type WorksheetBatchWindow = {
+type ViewportBatch = {
   cells: Map<string, BatchedCellData>;
-  endRow: number;
-  startRow: number;
-};
-
-type ThumbnailWorkerRowBatchRequest = {
-  endRow: number;
-  startRow: number;
+  windows: RowWindow[];
 };
 
 function classNames(...values: Array<string | false | null | undefined>) {
@@ -1548,18 +1543,6 @@ function sumPrefixRange(prefixSums: number[], startIndex: number, endIndex: numb
   }
 
   return (prefixSums[endIndex + 1] ?? 0) - (prefixSums[startIndex] ?? 0);
-}
-
-function buildStickyOffsets(actualIndices: number[], sizesByActualIndex: number[], leadingOffset: number) {
-  const offsets = new Map<number, number>();
-  let nextOffset = leadingOffset;
-
-  for (const actualIndex of actualIndices) {
-    offsets.set(actualIndex, nextOffset);
-    nextOffset += sizesByActualIndex[actualIndex] ?? 0;
-  }
-
-  return offsets;
 }
 
 function findIndexForOffsetPrefix(prefixSums: number[], offset: number) {
@@ -1859,39 +1842,9 @@ type DrawingViewport = {
 
 function resolveFrozenDrawingPane(
   rect: XlsxImageRect,
-  frozenRows: number[],
-  frozenCols: number[],
-  actualRowHeights: number[],
-  actualColWidths: number[],
-  freezePanes: XlsxSheetData["freezePanes"] | null,
-  stickyTopByRow: Map<number, number>,
-  stickyLeftByCol: Map<number, number>,
-  options?: {
-    defaultColWidth?: number;
-    defaultRowHeight?: number;
-    headerHeight?: number;
-    rowHeaderWidth?: number;
-  }
+  frozenPaneBottom: number | null,
+  frozenPaneRight: number | null
 ): FrozenDrawingPane {
-  const headerHeight = options?.headerHeight ?? HEADER_HEIGHT;
-  const rowHeaderWidth = options?.rowHeaderWidth ?? ROW_HEADER_WIDTH;
-  const defaultRowHeight = options?.defaultRowHeight ?? DEFAULT_ROW_HEIGHT;
-  const defaultColWidth = options?.defaultColWidth ?? DEFAULT_COL_WIDTH;
-  const frozenPaneBottom =
-    freezePanes?.row && freezePanes.row > 0 && frozenRows.length > 0
-      ? frozenRows.reduce(
-          (max, row) => Math.max(max, (stickyTopByRow.get(row) ?? headerHeight) + (actualRowHeights[row] ?? defaultRowHeight)),
-          headerHeight
-        )
-      : null;
-  const frozenPaneRight =
-    freezePanes?.col && freezePanes.col > 0 && frozenCols.length > 0
-      ? frozenCols.reduce(
-          (max, col) => Math.max(max, (stickyLeftByCol.get(col) ?? rowHeaderWidth) + (actualColWidths[col] ?? defaultColWidth)),
-          rowHeaderWidth
-        )
-      : null;
-
   const freezeTop = frozenPaneBottom !== null && rect.top + rect.height <= frozenPaneBottom + 0.5;
   const freezeLeft = frozenPaneRight !== null && rect.left + rect.width <= frozenPaneRight + 0.5;
 
@@ -3897,17 +3850,13 @@ function getCellDisplayValue(worksheet: Worksheet, row: number, col: number, act
   }
 
   const cellValue = worksheet.getCalculatedValueAt(row, col);
-  if (formula && cachedFormulaValue !== undefined && cellValue.is_error) {
-    return cachedFormulaValue;
+  try {
+    if (formula && cachedFormulaValue !== undefined && cellValue.is_error) return cachedFormulaValue;
+    if (cellValue.is_error) return cellValue.asError() ?? "";
+    return cellValue.is_empty ? "" : cellValue.toString();
+  } finally {
+    cellValue.free();
   }
-  if (cellValue.is_error) {
-    return cellValue.asError() ?? "";
-  }
-  if (cellValue.is_empty) {
-    return "";
-  }
-
-  return cellValue.toString();
 }
 
 /**
@@ -4360,12 +4309,7 @@ function normalizeBatchedCellValue(
   return value;
 }
 
-function buildWorksheetBatchWindow(
-  rows: unknown[] | null,
-  activeSheet: XlsxSheetData | null,
-  startRow: number,
-  endRow: number
-): WorksheetBatchWindow {
+function buildBatchedCells(rows: unknown[] | null, activeSheet: XlsxSheetData | null) {
   const cells = new Map<string, BatchedCellData>();
 
   if (Array.isArray(rows)) {
@@ -4399,11 +4343,7 @@ function buildWorksheetBatchWindow(
     }
   }
 
-  return {
-    cells,
-    endRow,
-    startRow
-  };
+  return cells;
 }
 
 function getTableAtCell(tables: XlsxTable[], row: number, col: number) {
@@ -5732,20 +5672,20 @@ function drawRichCellText(context: CanvasRenderingContext2D, cell: CellRenderDat
 }
 
 type PaintedBodyCanvasSignature = {
-  activeSheet: XlsxSheetData | null;
+  presentation: object;
+  revision: number;
+  dpr: number;
   bakedDrawingSignature: string;
   bodyHeight: number;
   bodyWidth: number;
   colSignature: string;
   getCellData: (row: number, col: number) => CellRenderData;
   headerHeight: number;
-  palette: ViewerPalette;
   rowHeaderWidth: number;
   rowSignature: string;
   tableHeaderSignature: string;
   viewportLeft: number;
   viewportTop: number;
-  zoomFactor: number;
 };
 
 type PaintedHeaderCanvasSignature = {
@@ -6073,6 +6013,22 @@ function resolveConditionalCellIsMatch(
   }
 }
 
+function conditionalFormulaCell(formula: string, sheet: XlsxSheetData | null | undefined) {
+  const normalized = formula.trim().replace(/^=/, "").trim();
+  if (normalized.length === 0) {
+    return null;
+  }
+
+  const splitReference = splitSheetFormulaReference(normalized);
+  const targetSheetName = splitReference?.sheetName ?? null;
+  if (targetSheetName && sheet?.name && targetSheetName !== sheet.name) {
+    return null;
+  }
+
+  const cellRef = splitReference?.range ?? normalized;
+  return parseA1CellReference(cellRef.replace(/\$/g, ""));
+}
+
 function resolveConditionalFormulaComparable(
   formula: string,
   worksheet: Worksheet | null | undefined,
@@ -6084,19 +6040,7 @@ function resolveConditionalFormulaComparable(
     return literal;
   }
 
-  const normalized = formula.trim().replace(/^=/, "").trim();
-  if (normalized.length === 0) {
-    return literal;
-  }
-
-  const splitReference = splitSheetFormulaReference(normalized);
-  const targetSheetName = splitReference?.sheetName ?? null;
-  if (targetSheetName && sheet?.name && targetSheetName !== sheet.name) {
-    return literal;
-  }
-
-  const cellRef = splitReference?.range ?? normalized;
-  const cell = parseA1CellReference(cellRef.replace(/\$/g, ""));
+  const cell = conditionalFormulaCell(formula, sheet);
   if (!cell) {
     return literal;
   }
@@ -7576,6 +7520,7 @@ function XlsxGrid({
   enableCanvasSelectionAnimation = true,
   errorState,
   fileTooLargeState,
+  getCellPreview,
   getCellStyle,
   highlightClassName,
   loadingComponent,
@@ -7583,6 +7528,7 @@ function XlsxGrid({
   onFormControlAction,
   onFormControlChange,
   renderChartLoading,
+  getContextMenuActions,
   renderContextMenu,
   renderHiddenRangeMarker,
   enableContextMenu = true,
@@ -7609,9 +7555,9 @@ function XlsxGrid({
   showImages = true
 }: Pick<
   XlsxViewerProps,
-  "renderHiddenRangeMarker" | "renderContextMenu" | "enableContextMenu" | "contextMenuClassName" | "contextMenuStyle" | "allowResizeInReadOnly" | "emptyState" | "enableCanvasSelectionAnimation" | "enableGestureZoom" | "errorState" | "experimentalCanvas" | "experimentalOfficeCharts" | "fileTooLargeState" | "getCellStyle" | "highlightClassName" | "loadingComponent" | "loadingState" | "onFormControlAction" | "onFormControlChange" | "renderChartLoading" | "renderFormControl" | "renderImage" | "renderImageSelection" | "renderScroller" | "renderTableHeaderMenu" | "renderPivotTableHeaderMenu" | "pivotTableHighlightColor" | "renderActiveCellOverlay" | "renderCellEditorOverlay" | "renderSelectionPopover" | "cellEditorStyle" | "selectionColor" | "selectionFillColor" | "selectionHeaderColor" | "showImages"
+  "renderHiddenRangeMarker" | "getContextMenuActions" | "renderContextMenu" | "enableContextMenu" | "contextMenuClassName" | "contextMenuStyle" | "allowResizeInReadOnly" | "emptyState" | "enableCanvasSelectionAnimation" | "enableGestureZoom" | "errorState" | "experimentalCanvas" | "experimentalOfficeCharts" | "fileTooLargeState" | "getCellPreview" | "getCellStyle" | "highlightClassName" | "loadingComponent" | "loadingState" | "onFormControlAction" | "onFormControlChange" | "renderChartLoading" | "renderFormControl" | "renderImage" | "renderImageSelection" | "renderScroller" | "renderTableHeaderMenu" | "renderPivotTableHeaderMenu" | "pivotTableHighlightColor" | "renderActiveCellOverlay" | "renderCellEditorOverlay" | "renderSelectionPopover" | "cellEditorStyle" | "selectionColor" | "selectionFillColor" | "selectionHeaderColor" | "showImages"
 > & {
-  controller: XlsxViewerController;
+  controller: XlsxViewerController & { valueEdit?: ValueEdit | null };
   palette: ViewerPalette;
 }) {
   const xlsxCanvasProfileTarget = typeof window !== "undefined"
@@ -8008,7 +7954,7 @@ function XlsxGrid({
   }, [!!renderSelectionPopover]);
   const worksheet = React.useMemo(
     () => getActiveWorksheet(),
-    [activeSheetIndex, getActiveWorksheet, revision]
+    [activeSheetIndex, getActiveWorksheet]
   );
   const mergedRegions = React.useMemo<XlsxCellRange[]>(() => {
     const regions: XlsxCellRange[] = [];
@@ -8230,12 +8176,8 @@ function XlsxGrid({
         );
       }
     };
-    const liveScrollBodyViewportWidth = Math.max(0, nextLiveViewport.width - liveFrozenPaneRight);
-    const liveScrollBodyViewportHeight = Math.max(0, nextLiveViewport.height - liveFrozenPaneBottom);
-    const liveScrollBodyCanvasLeft = liveFrozenPaneRight
-      - Math.min(CANVAS_SCROLL_BUFFER_PX, liveScrollBodyViewportWidth);
-    const liveScrollBodyCanvasTop = liveFrozenPaneBottom
-      - Math.min(CANVAS_SCROLL_BUFFER_PX, liveScrollBodyViewportHeight);
+    const liveScrollBodyCanvasLeft = liveFrozenPaneRight - resolveCanvasScrollAxis(nextLiveViewport.width, liveFrozenPaneRight).buffer;
+    const liveScrollBodyCanvasTop = liveFrozenPaneBottom - resolveCanvasScrollAxis(nextLiveViewport.height, liveFrozenPaneBottom).buffer;
     const selectionLayerTranslateX = (nextLiveViewport.left + liveZoomAnchorX) * (1 - liveZoomScale);
     const selectionLayerTranslateY = (nextLiveViewport.top + liveZoomAnchorY) * (1 - liveZoomScale);
     const shouldTransformSelectionLayer = experimentalCanvas && isLiveZooming && liveZoomScale !== 1;
@@ -8500,7 +8442,15 @@ function XlsxGrid({
     liveDrawingViewportRef.current = nextViewport;
     applyCanvasViewportCompensation(nextViewport);
 
-    if (options?.immediate) {
+    const { frozenPaneRight, frozenPaneBottom } = canvasLayoutMetricsRef.current;
+    const horizontal = experimentalCanvas ? resolveCanvasScrollAxis(nextViewport.width, frozenPaneRight) : null;
+    const vertical = experimentalCanvas ? resolveCanvasScrollAxis(nextViewport.height, frozenPaneBottom) : null;
+    const painted = paintedDrawingViewportRef.current;
+    if (
+      options?.immediate
+      || Math.abs(nextViewport.left - painted.left) > (horizontal?.buffer ?? DOM_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX)
+      || Math.abs(nextViewport.top - painted.top) > (vertical?.buffer ?? DOM_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX)
+    ) {
       pendingDrawingViewportRef.current = null;
       if (drawingViewportFrameRef.current !== null) {
         window.cancelAnimationFrame(drawingViewportFrameRef.current);
@@ -8529,8 +8479,8 @@ function XlsxGrid({
       && (
         stateViewport.width !== nextViewport.width
         || stateViewport.height !== nextViewport.height
-        || Math.abs(nextViewport.left - stateViewport.left) >= CANVAS_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX
-        || Math.abs(nextViewport.top - stateViewport.top) >= CANVAS_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX
+        || Math.abs(nextViewport.left - stateViewport.left) >= (horizontal?.syncThreshold ?? DOM_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX)
+        || Math.abs(nextViewport.top - stateViewport.top) >= (vertical?.syncThreshold ?? DOM_DEFERRED_VIEWPORT_SYNC_THRESHOLD_PX)
       );
     if (!shouldCommitDeferredViewport) {
       pendingDrawingViewportRef.current = null;
@@ -8557,7 +8507,7 @@ function XlsxGrid({
           : pendingViewport
       ));
     });
-  }, [applyCanvasViewportCompensation]);
+  }, [applyCanvasViewportCompensation, experimentalCanvas]);
   const setGlobalCursor = React.useCallback((cursor: string) => {
     document.body.style.cursor = cursor;
     document.documentElement.style.cursor = cursor;
@@ -8640,22 +8590,7 @@ function XlsxGrid({
       hiddenColSet
     );
   }, [activeSheet?.maxUsedCol, activeSheet?.visibleCols, displayColLimit, hiddenColSet]);
-  const frozenRows = React.useMemo(() => {
-    const freezeRow = activeSheet?.freezePanes?.row ?? 0;
-    if (freezeRow <= 0) {
-      return [];
-    }
-
-    return visibleRows.filter((row) => row < freezeRow);
-  }, [activeSheet?.freezePanes?.row, visibleRows]);
-  const frozenCols = React.useMemo(() => {
-    const freezeCol = activeSheet?.freezePanes?.col ?? 0;
-    if (freezeCol <= 0) {
-      return [];
-    }
-
-    return visibleCols.filter((col) => col < freezeCol);
-  }, [activeSheet?.freezePanes?.col, visibleCols]);
+  const layoutRevision = activeSheet?.officeLayout ? 0 : revision;
   const actualColWidths = React.useMemo(
     () => {
       const office = activeSheet?.officeLayout;
@@ -8749,7 +8684,7 @@ function XlsxGrid({
       activeSheet?.visibleCols,
       displayColLimit,
       worksheet,
-      revision,
+      layoutRevision,
       locale
     ]
   );
@@ -8757,7 +8692,7 @@ function XlsxGrid({
     () => worksheet && !activeSheet?.officeLayout
       ? readWorksheetAutoHeightCells(worksheet, displayRowLimit, displayColLimit, locale)
       : [],
-    [activeSheet?.officeLayout, displayColLimit, displayRowLimit, locale, revision, worksheet]
+    [activeSheet?.officeLayout, displayColLimit, displayRowLimit, locale, layoutRevision, worksheet]
   );
   const actualRowHeights = React.useMemo(
     () => {
@@ -8871,7 +8806,7 @@ function XlsxGrid({
       formatDisplayedCell,
       palette,
       worksheet,
-      revision
+      layoutRevision
     ]
   );
   const displayActualColWidths = React.useMemo(
@@ -8900,35 +8835,23 @@ function XlsxGrid({
   const colPrefixSums = React.useMemo(() => buildPrefixSums(displayEffectiveColWidths), [displayEffectiveColWidths]);
   const actualRowPrefixSums = React.useMemo(() => buildPrefixSums(displayActualRowHeights), [displayActualRowHeights]);
   const actualColPrefixSums = React.useMemo(() => buildPrefixSums(displayActualColWidths), [displayActualColWidths]);
-  const stickyTopByRow = React.useMemo(
-    () => buildStickyOffsets(frozenRows, displayActualRowHeights, displayHeaderHeight),
-    [displayActualRowHeights, displayHeaderHeight, frozenRows]
+  const freezeRow = activeSheet?.freezePanes?.row ?? 0;
+  const freezeCol = activeSheet?.freezePanes?.col ?? 0;
+  const {
+    frozenIndices: frozenRows,
+    stickyOffsets: stickyTopByRow,
+    endOffset: frozenPaneBottom
+  } = React.useMemo(
+    () => resolveFrozenAxisLayout(visibleRows, displayEffectiveRowHeights, freezeRow, displayHeaderHeight, drawingViewport.height),
+    [visibleRows, displayEffectiveRowHeights, freezeRow, displayHeaderHeight, drawingViewport.height]
   );
-  const stickyLeftByCol = React.useMemo(
-    () => buildStickyOffsets(frozenCols, displayActualColWidths, displayRowHeaderWidth),
-    [displayActualColWidths, displayRowHeaderWidth, frozenCols]
-  );
-  const frozenPaneBottom = React.useMemo(
-    () => (
-      frozenRows.length > 0
-        ? frozenRows.reduce(
-            (max, row) => Math.max(max, (stickyTopByRow.get(row) ?? displayHeaderHeight) + (displayActualRowHeights[row] ?? displayDefaultRowHeight)),
-            displayHeaderHeight
-          )
-        : displayHeaderHeight
-    ),
-    [displayActualRowHeights, displayDefaultRowHeight, displayHeaderHeight, frozenRows, stickyTopByRow]
-  );
-  const frozenPaneRight = React.useMemo(
-    () => (
-      frozenCols.length > 0
-        ? frozenCols.reduce(
-            (max, col) => Math.max(max, (stickyLeftByCol.get(col) ?? displayRowHeaderWidth) + (displayActualColWidths[col] ?? displayDefaultColWidth)),
-            displayRowHeaderWidth
-          )
-        : displayRowHeaderWidth
-    ),
-    [displayActualColWidths, displayDefaultColWidth, displayRowHeaderWidth, frozenCols, stickyLeftByCol]
+  const {
+    frozenIndices: frozenCols,
+    stickyOffsets: stickyLeftByCol,
+    endOffset: frozenPaneRight
+  } = React.useMemo(
+    () => resolveFrozenAxisLayout(visibleCols, displayEffectiveColWidths, freezeCol, displayRowHeaderWidth, drawingViewport.width),
+    [visibleCols, displayEffectiveColWidths, freezeCol, displayRowHeaderWidth, drawingViewport.width]
   );
   canvasLayoutMetricsRef.current = {
     displayHeaderHeight,
@@ -9519,11 +9442,7 @@ function XlsxGrid({
     const currentScroller = event.currentTarget;
     cachedScrollerRectRef.current = null;
     gestureScrollerRectRef.current = null;
-    const paintedViewport = paintedDrawingViewportRef.current;
-    const shouldSyncDrawingViewportImmediately =
-      Math.abs(currentScroller.scrollLeft - paintedViewport.left) > CANVAS_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX
-      || Math.abs(currentScroller.scrollTop - paintedViewport.top) > CANVAS_IMMEDIATE_VIEWPORT_SYNC_THRESHOLD_PX;
-    syncDrawingViewport(currentScroller, { immediate: shouldSyncDrawingViewportImmediately });
+    syncDrawingViewport(currentScroller);
     if (
       currentScroller.scrollHeight - (currentScroller.scrollTop + currentScroller.clientHeight) <
       OPEN_GRID_VERTICAL_EDGE_PX
@@ -10179,7 +10098,12 @@ function XlsxGrid({
         return;
       }
 
-      selectCell(cell);
+      const selected = selectionRef.current;
+      if (selectionRangesRef.current.length !== 1 || !selected || !isSameCell(activeCellRef.current, cell)
+        || !isSameCell(selected.start, cell) || !isSameCell(selected.end, cell)
+        || selectedChartIdRef.current !== null || selectedImageIdRef.current !== null) {
+        selectCell(cell);
+      }
       const target = { ...cell };
       editingCellRef.current = target;
       setEditingCell(target);
@@ -10303,136 +10227,141 @@ function XlsxGrid({
     commitEditingRef.current = commitEditing;
   }, [commitEditing]);
 
-  const [, startBatchTransition] = React.useTransition();
-  const [asyncViewportRowBatch, setAsyncViewportRowBatch] = React.useState<WorksheetBatchWindow | null>(null);
-  const viewportRequest = React.useMemo(() => {
-    const rowIndices = experimentalCanvas
-      ? (() => {
-          if (visibleRows.length === 0 || drawingViewport.height <= 0) {
-            return [] as number[];
-          }
-
-          const indices = new Set<number>(frozenRowVirtualIndices);
-          const viewportStart = Math.max(0, drawingViewport.top - displayHeaderHeight - CANVAS_VIEWPORT_OVERSCAN_PX);
-          const viewportEnd = Math.max(
-            viewportStart,
-            drawingViewport.top + drawingViewport.height - displayHeaderHeight + CANVAS_VIEWPORT_OVERSCAN_PX
-          );
-          const startIndex = findIndexForOffsetPrefix(rowPrefixSums, viewportStart);
-          const endIndex = findIndexForOffsetPrefix(rowPrefixSums, viewportEnd);
-          for (let index = Math.max(0, startIndex); index <= Math.max(startIndex, endIndex); index += 1) {
-            indices.add(index);
-          }
-
-          return Array.from(indices).sort((left, right) => left - right);
-        })()
-      : domExpandedWindow.rowIndices;
-    const firstVirtualRowIndex = rowIndices[0];
-    const lastVirtualRowIndex = rowIndices[rowIndices.length - 1];
-    const firstVisibleRow = firstVirtualRowIndex === undefined ? undefined : visibleRows[firstVirtualRowIndex];
-    const lastVisibleRow = lastVirtualRowIndex === undefined ? undefined : visibleRows[lastVirtualRowIndex];
-    if (firstVisibleRow === undefined || lastVisibleRow === undefined || lastVisibleRow < firstVisibleRow) {
-      return null;
+  const canvasBaseRowIndices = React.useMemo(() => {
+    if (visibleRows.length === 0 || drawingViewport.height <= 0) {
+      return [] as number[];
     }
 
-    const overscan = 48;
-    const startRow = Math.max(0, firstVisibleRow - overscan);
-    const endRow = lastVisibleRow + overscan;
-    return {
-      endRow,
-      startRow
-    };
+    const indices = new Set<number>(frozenRowVirtualIndices);
+    const viewportStart = Math.max(0, drawingViewport.top - displayHeaderHeight - CANVAS_VIEWPORT_OVERSCAN_PX);
+    const viewportEnd = Math.max(
+      viewportStart,
+      drawingViewport.top + drawingViewport.height - displayHeaderHeight + CANVAS_VIEWPORT_OVERSCAN_PX
+    );
+    const startIndex = findIndexForOffsetPrefix(rowPrefixSums, viewportStart);
+    const endIndex = findIndexForOffsetPrefix(rowPrefixSums, viewportEnd);
+    for (let index = Math.max(0, startIndex); index <= Math.max(startIndex, endIndex); index += 1) {
+      indices.add(index);
+    }
+
+    return Array.from(indices).sort((left, right) => left - right);
   }, [
     displayHeaderHeight,
-    domExpandedWindow.rowIndices,
     drawingViewport.height,
     drawingViewport.top,
-    experimentalCanvas,
     frozenRowVirtualIndices,
     rowPrefixSums,
-    visibleRows
+    visibleRows.length
   ]);
-
-  const syncViewportRowBatch = React.useMemo<WorksheetBatchWindow | null>(() => {
-    if (!shouldVirtualizeRows || !worksheet || getRowsBatchAsync || !viewportRequest) {
-      return null;
+  const canvasBaseColIndices = React.useMemo(() => {
+    if (visibleCols.length === 0 || drawingViewport.width <= 0) {
+      return [] as number[];
     }
 
-    const worksheetWithRowsBatch = worksheet as WorksheetWithRowsBatch;
-    if (typeof worksheetWithRowsBatch.getRowsBatch !== "function") {
-      return null;
+    const indices = new Set<number>(frozenColVirtualIndices);
+    const viewportStart = Math.max(0, drawingViewport.left - displayRowHeaderWidth - CANVAS_VIEWPORT_OVERSCAN_PX);
+    const viewportEnd = Math.max(
+      viewportStart,
+      drawingViewport.left + drawingViewport.width - displayRowHeaderWidth + CANVAS_VIEWPORT_OVERSCAN_PX
+    );
+    const startIndex = findIndexForOffsetPrefix(colPrefixSums, viewportStart);
+    const endIndex = findIndexForOffsetPrefix(colPrefixSums, viewportEnd);
+    for (let index = Math.max(0, startIndex); index <= Math.max(startIndex, endIndex); index += 1) {
+      indices.add(index);
     }
+
+    return Array.from(indices).sort((left, right) => left - right);
+  }, [
+    colPrefixSums,
+    displayRowHeaderWidth,
+    drawingViewport.left,
+    drawingViewport.width,
+    frozenColVirtualIndices,
+    visibleCols.length
+  ]);
+  const canvasExpandedWindow = React.useMemo(
+    () => expandMergeAwareWindow(canvasBaseRowIndices, canvasBaseColIndices, indexedMergedRegions),
+    [canvasBaseColIndices, canvasBaseRowIndices, indexedMergedRegions]
+  );
+  const viewportRowIndices = experimentalCanvas ? canvasBaseRowIndices : domExpandedWindow.rowIndices;
+  const { rowWindows, workerWindows } = React.useMemo(() => {
+    const rows = viewportRowIndices.map(index => visibleRows[index]).filter((row): row is number => row !== undefined);
+    const visible = viewportRowWindows(rows, 0);
+    if (!rows.length || !getRowsBatchAsync || !activeSheet) return { rowWindows: visible, workerWindows: [] };
+
+    // Workers have no local worksheet for offscreen comparisons and merge anchors.
+    const intersects = (range: XlsxCellRange) => visible.some(window =>
+      window.startRow <= range.end.row && window.endRow >= range.start.row);
+    for (const range of activeSheet.mergedRanges ?? []) {
+      if (intersects(range)) rows.push(range.start.row);
+    }
+    for (const rule of getStyledConditionalRules(activeSheet.conditionalFormatRules)) {
+      if (!rule.ranges.some(intersects)) continue;
+      for (const formula of rule.formulas?.slice(0, 2) ?? []) {
+        const cell = conditionalFormulaCell(formula, activeSheet);
+        if (cell) rows.push(cell.row);
+      }
+    }
+    rows.sort((a, b) => a - b);
+    return { rowWindows: viewportRowWindows(rows, 0), workerWindows: viewportRowWindows(rows, 48) };
+  }, [activeSheet, getRowsBatchAsync, viewportRowIndices, visibleRows]);
+
+  const valueEdit = controller.valueEdit?.workbookSheetIndex === activeSheet?.workbookSheetIndex
+    ? controller.valueEdit : null;
+  // The batch API reads entire rows. Use live lookups for isolated edits,
+  // disjoint panes and wide sheets so a paint only reads the cells it draws.
+  const visibleColumnCount = experimentalCanvas ? canvasBaseColIndices.length : domExpandedWindow.colIndices.length;
+  const syncViewportRowBatch = React.useMemo<ViewportBatch | null>(() => {
+    if (!worksheet || getRowsBatchAsync || valueEdit || rowWindows.length !== 1
+      || (activeSheet?.maxUsedCol ?? -1) >= visibleColumnCount * 2) return null;
+    const source = worksheet as WorksheetWithRowsBatch;
+    if (typeof source.getRowsBatch !== "function") return null;
 
     try {
-      const rows = worksheetWithRowsBatch.getRowsBatch(viewportRequest.startRow, viewportRequest.endRow - viewportRequest.startRow + 1, {
+      const { startRow, endRow } = rowWindows[0];
+      const rows = source.getRowsBatch(startRow, endRow - startRow + 1, {
         includeFormulas: true,
         includeHyperlinks: true,
         includeMergeInfo: true,
         includeStyles: true,
         useFormattedValues: true
-      });
+      }) as unknown[] | null;
       localizeRows(rows, locale);
-      return buildWorksheetBatchWindow(rows as unknown[] | null, activeSheet ?? null, viewportRequest.startRow, viewportRequest.endRow);
+      return { cells: buildBatchedCells(rows, activeSheet), windows: rowWindows };
     } catch {
       return null;
     }
-  }, [activeSheet, getRowsBatchAsync, shouldVirtualizeRows, viewportRequest, worksheet, locale]);
+  }, [activeSheet, getRowsBatchAsync, locale, revision, rowWindows, valueEdit, visibleColumnCount, worksheet]);
+
+  const [, startBatchTransition] = React.useTransition();
+  const [workerBatch, setWorkerBatch] = React.useState<(ViewportBatch & { sheet: XlsxSheetData; locale: string; revision: number }) | null>(null);
+  const asyncViewportRowBatch = workerBatch && workerBatch.sheet === activeSheet
+    && workerBatch.locale === locale && workerBatch.revision === revision ? workerBatch : null;
 
   React.useEffect(() => {
-    if (!shouldVirtualizeRows || !getRowsBatchAsync || !activeSheet || !viewportRequest) {
-      setAsyncViewportRowBatch(null);
+    if (!getRowsBatchAsync || !activeSheet || !rowWindows.length) {
+      setWorkerBatch(null);
       return;
     }
-
-    if (
-      asyncViewportRowBatch
-      && viewportRequest.startRow >= asyncViewportRowBatch.startRow
-      && viewportRequest.endRow <= asyncViewportRowBatch.endRow
-    ) {
-      return;
-    }
+    if (asyncViewportRowBatch && rowWindows.every(({ startRow, endRow }) =>
+      coversRows(asyncViewportRowBatch.windows, startRow, endRow))) return;
 
     let isCurrent = true;
-    void getRowsBatchAsync(
-      activeSheet.workbookSheetIndex,
-      viewportRequest.startRow,
-      viewportRequest.endRow - viewportRequest.startRow + 1
-    )
-      .then((rows) => {
-        if (!isCurrent) {
-          return;
-        }
-
-        const nextBatch = buildWorksheetBatchWindow(
-          rows,
-          activeSheet,
-          viewportRequest.startRow,
-          viewportRequest.endRow
-        );
-        startBatchTransition(() => {
-          setAsyncViewportRowBatch(nextBatch);
-        });
-      })
-      .catch(() => {
-        if (!isCurrent) {
-          return;
-        }
-
-        startBatchTransition(() => {
-          setAsyncViewportRowBatch(null);
-        });
+    void Promise.all(workerWindows.map(({ startRow, endRow }) =>
+      getRowsBatchAsync(activeSheet.workbookSheetIndex, startRow, endRow - startRow + 1)
+    )).then(batches => {
+      if (!isCurrent) return;
+      const cells = buildBatchedCells(batches.flatMap(rows => rows ?? []), activeSheet);
+      startBatchTransition(() => {
+        setWorkerBatch({ sheet: activeSheet, revision, locale, cells, windows: workerWindows });
       });
-
-    return () => {
-      isCurrent = false;
-    };
-  }, [activeSheet, asyncViewportRowBatch, getRowsBatchAsync, shouldVirtualizeRows, startBatchTransition, viewportRequest]);
+    }).catch(() => {
+      if (isCurrent) startBatchTransition(() => setWorkerBatch(null));
+    });
+    return () => { isCurrent = false; };
+  }, [activeSheet, asyncViewportRowBatch, getRowsBatchAsync, locale, revision, rowWindows, startBatchTransition, workerWindows]);
 
   const viewportRowBatch = getRowsBatchAsync ? asyncViewportRowBatch : syncViewportRowBatch;
-
-  React.useEffect(() => {
-    setAsyncViewportRowBatch(null);
-  }, [activeSheetIndex, revision, locale]);
 
   const sparklinesByCell = React.useMemo(() => {
     const map = new Map<string, XlsxSheetData["sparklines"][number]>();
@@ -10452,45 +10381,32 @@ function XlsxGrid({
     [activeSheet, chartRangeHighlights]
   );
 
+  const cellPresentation = React.useMemo(() => ({}), [
+    activeSheet,
+    activeSheetChartHighlights,
+    activeSheetIndex,
+    displayEffectiveColWidths,
+    displayEffectiveRowHeights,
+    effectiveTables.length ? effectiveTables : null,
+    formatDisplayedCell,
+    getCellPreview,
+    getCellStyle,
+    palette,
+    pivotControlInsets,
+    locale,
+    selectedChartElement,
+    selectedChartId,
+    worksheet,
+    zoomFactor
+  ]);
   const cellRenderCacheInvalidationKey = React.useMemo(
-    () =>
-      [
-        activeSheetChartHighlights,
-        activeSheetIndex,
-        displayColLimit,
-        displayRowLimit,
-        formatDisplayedCell,
-        getCellStyle,
-        palette,
-        pivotControlInsets,
-        revision,
-        locale,
-        selectedChartElement,
-        selectedChartId,
-        viewportRowBatch,
-        worksheet,
-        zoomFactor
-      ] as const,
-    [
-      activeSheetChartHighlights,
-      activeSheetIndex,
-      displayColLimit,
-      displayRowLimit,
-      formatDisplayedCell,
-      getCellStyle,
-      palette,
-      pivotControlInsets,
-      revision,
-      locale,
-      selectedChartElement,
-      selectedChartId,
-      viewportRowBatch,
-      worksheet,
-      zoomFactor
-    ]
+    () => ({}),
+    [cellPresentation, revision, viewportRowBatch]
   );
   const cellRenderCacheInvalidationRef = React.useRef<typeof cellRenderCacheInvalidationKey | null>(null);
-  if (cellRenderCacheInvalidationRef.current !== cellRenderCacheInvalidationKey) {
+  // Retain overlapping cells during scroll, bounded to two viewport windows.
+  const cellCacheLimit = viewportRowIndices.length * visibleColumnCount * 2;
+  if (cellRenderCacheInvalidationRef.current !== cellRenderCacheInvalidationKey || cellRenderCacheRef.current.size > cellCacheLimit) {
     cellRenderCacheRef.current.clear();
     cellBaseRawStyleCacheRef.current.clear();
     mergedBorderOverlayCacheRef.current.clear();
@@ -10504,7 +10420,7 @@ function XlsxGrid({
       return cached;
     }
 
-    const batchCoversRow = viewportRowBatch ? row >= viewportRowBatch.startRow && row <= viewportRowBatch.endRow : false;
+    const batchCoversRow = viewportRowBatch ? coversRows(viewportRowBatch.windows, row) : false;
     const batchedCell = batchCoversRow ? viewportRowBatch?.cells.get(cacheKey) : undefined;
     const worksheetMergedSecondary = worksheet?.isMergedSecondary(row, col) ?? false;
 
@@ -10549,7 +10465,7 @@ function XlsxGrid({
       }
 
       const targetBatchCoversRow = viewportRowBatch
-        ? targetRow >= viewportRowBatch.startRow && targetRow <= viewportRowBatch.endRow
+        ? coversRows(viewportRowBatch.windows, targetRow)
         : false;
       const targetBatchedCell = targetBatchCoversRow
         ? viewportRowBatch?.cells.get(targetCacheKey)
@@ -10718,6 +10634,11 @@ function XlsxGrid({
       nextData.value, nextData.style, activeSheet?.themePalette, zoomFactor
     );
 
+    const previewText = getCellPreview?.({ row, col }, activeSheet?.name ?? "");
+    if (previewText !== undefined) {
+      nextData.value = previewText;
+      nextData.richText = undefined;
+    }
     if (getCellStyle) {
       const styleOverrides = getCellStyle({
         cell: { row, col },
@@ -10874,6 +10795,7 @@ function XlsxGrid({
     effectiveTables,
     pivotControlInsets,
     formatDisplayedCell,
+    getCellPreview,
     getCellStyle,
     palette,
     sparklinesByCell,
@@ -10993,62 +10915,6 @@ function XlsxGrid({
       return columns;
     },
     [virtualCols, visibleCols]
-  );
-  const canvasBaseRowIndices = React.useMemo(() => {
-    if (visibleRows.length === 0 || drawingViewport.height <= 0) {
-      return [] as number[];
-    }
-
-    const indices = new Set<number>(frozenRowVirtualIndices);
-    const viewportStart = Math.max(0, drawingViewport.top - displayHeaderHeight - CANVAS_VIEWPORT_OVERSCAN_PX);
-    const viewportEnd = Math.max(
-      viewportStart,
-      drawingViewport.top + drawingViewport.height - displayHeaderHeight + CANVAS_VIEWPORT_OVERSCAN_PX
-    );
-    const startIndex = findIndexForOffsetPrefix(rowPrefixSums, viewportStart);
-    const endIndex = findIndexForOffsetPrefix(rowPrefixSums, viewportEnd);
-    for (let index = Math.max(0, startIndex); index <= Math.max(startIndex, endIndex); index += 1) {
-      indices.add(index);
-    }
-
-    return Array.from(indices).sort((left, right) => left - right);
-  }, [
-    displayHeaderHeight,
-    drawingViewport.height,
-    drawingViewport.top,
-    frozenRowVirtualIndices,
-    rowPrefixSums,
-    visibleRows.length
-  ]);
-  const canvasBaseColIndices = React.useMemo(() => {
-    if (visibleCols.length === 0 || drawingViewport.width <= 0) {
-      return [] as number[];
-    }
-
-    const indices = new Set<number>(frozenColVirtualIndices);
-    const viewportStart = Math.max(0, drawingViewport.left - displayRowHeaderWidth - CANVAS_VIEWPORT_OVERSCAN_PX);
-    const viewportEnd = Math.max(
-      viewportStart,
-      drawingViewport.left + drawingViewport.width - displayRowHeaderWidth + CANVAS_VIEWPORT_OVERSCAN_PX
-    );
-    const startIndex = findIndexForOffsetPrefix(colPrefixSums, viewportStart);
-    const endIndex = findIndexForOffsetPrefix(colPrefixSums, viewportEnd);
-    for (let index = Math.max(0, startIndex); index <= Math.max(startIndex, endIndex); index += 1) {
-      indices.add(index);
-    }
-
-    return Array.from(indices).sort((left, right) => left - right);
-  }, [
-    colPrefixSums,
-    displayRowHeaderWidth,
-    drawingViewport.left,
-    drawingViewport.width,
-    frozenColVirtualIndices,
-    visibleCols.length
-  ]);
-  const canvasExpandedWindow = React.useMemo(
-    () => expandMergeAwareWindow(canvasBaseRowIndices, canvasBaseColIndices, indexedMergedRegions),
-    [canvasBaseColIndices, canvasBaseRowIndices, indexedMergedRegions]
   );
   const canvasVisibleRowItems = React.useMemo(
     () =>
@@ -12626,10 +12492,8 @@ function XlsxGrid({
     rowPrefixSums,
     stickyTopByRow
   ]);
-  const scrollBodyViewportWidth = Math.max(0, drawingViewport.width - frozenPaneRight);
-  const scrollBodyViewportHeight = Math.max(0, drawingViewport.height - frozenPaneBottom);
-  const canvasScrollBufferX = Math.min(CANVAS_SCROLL_BUFFER_PX, scrollBodyViewportWidth);
-  const canvasScrollBufferY = Math.min(CANVAS_SCROLL_BUFFER_PX, scrollBodyViewportHeight);
+  const { size: scrollBodyViewportWidth, buffer: canvasScrollBufferX } = resolveCanvasScrollAxis(drawingViewport.width, frozenPaneRight);
+  const { size: scrollBodyViewportHeight, buffer: canvasScrollBufferY } = resolveCanvasScrollAxis(drawingViewport.height, frozenPaneBottom);
   const scrollBodyCanvasLeft = frozenPaneRight - canvasScrollBufferX;
   const scrollBodyCanvasTop = frozenPaneBottom - canvasScrollBufferY;
   const scrollBodyCanvasWidth = scrollBodyViewportWidth + canvasScrollBufferX * 2;
@@ -12738,7 +12602,7 @@ function XlsxGrid({
       const width = override ?? precomputedColumnWidths.get(col) ?? activeSheet.defaultColWidthPx ?? DEFAULT_COL_WIDTH;
       return Math.max(resolveRenderedSheetAxisPixels(width, activeSheet.showGridLines), DEFAULT_COL_WIDTH / 2);
     };
-    const batch = buildWorksheetBatchWindow(rows, activeSheet, activeSheet.minUsedRow, activeSheet.maxUsedRow);
+    const cells = buildBatchedCells(rows, activeSheet);
     const maxSize = isRow
       ? MAX_AUTOFIT_ROW_HEIGHT_PX
       : activeSheet.officeLayout
@@ -12750,7 +12614,7 @@ function XlsxGrid({
     let largest = 0;
     let frameStart = performance.now();
 
-    for (const [key, cell] of batch.cells) {
+    for (const [key, cell] of cells) {
       if (!cell.value || cell.isMergedSecondary || sparklinesByCell.has(key)) continue;
       const [row, col] = key.split(":").map(Number);
       const colSpan = cell.mergeSpan?.colSpan ?? 1;
@@ -12771,7 +12635,7 @@ function XlsxGrid({
         : cellStyle;
       const readNumericValue = () => getBatchedCellNumericValue(cell);
       const conditionalStyle = resolveConditionalCellStyleForCell(
-        row, col, activeSheet, readNumericValue, () => cell.value, null, batch.cells
+        row, col, activeSheet, readNumericValue, () => cell.value, null, cells
       );
       const resolvedStyle = mergeResolvedCellStyle(baseStyle, conditionalStyle);
       const text = resolveDisplayedCellText(formatDisplayedCellRef.current, cell.value, row, col, resolvedStyle, activeSheet, null, cell);
@@ -13258,20 +13122,20 @@ function XlsxGrid({
     const normalizedVisibleRange = visibleRange ? normalizeRange(visibleRange) : null;
     const rangeSignature = [...secondaryRanges, normalizedVisibleRange].map(buildRangeSignature).join("|");
     const nextBodyCanvasSignature: PaintedBodyCanvasSignature = {
-      activeSheet: activeSheet ?? null,
+      presentation: cellPresentation,
+      revision,
+      dpr,
       bakedDrawingSignature: bakedCanvasDrawingSignature,
       bodyHeight,
       bodyWidth,
       colSignature: buildRenderedAxisSignature(canvasVisibleColItems, (item) => item.index),
       getCellData,
       headerHeight,
-      palette,
       rowHeaderWidth,
       rowSignature: buildRenderedAxisSignature(canvasVisibleRowItems, (item) => item.index),
-      tableHeaderSignature: `${sortState ? `${sortState.tableName}:${sortState.columnIndex}:${sortState.direction}` : ""}|${renderTableHeaderMenu && activeCell ? `${activeCell.row}:${activeCell.col}` : ""}`,
+      tableHeaderSignature: `${sortState ? `${sortState.tableName}:${sortState.columnIndex}:${sortState.direction}` : ""}|${Boolean(renderTableHeaderMenu)}`,
       viewportLeft: drawingViewport.left,
-      viewportTop: drawingViewport.top,
-      zoomFactor
+      viewportTop: drawingViewport.top
     };
     const nextHeaderCanvasSignature: PaintedHeaderCanvasSignature = {
       activeSheet: activeSheet ?? null,
@@ -13290,23 +13154,27 @@ function XlsxGrid({
     const previousBodyCanvasSignature = paintedBodyCanvasSignatureRef.current;
     const previousHeaderCanvasSignature = paintedHeaderCanvasSignatureRef.current;
     const previousPaintedViewport = paintedDrawingViewportRef.current;
-    const shouldRepaintBody = !(
-      previousBodyCanvasSignature
-      && previousBodyCanvasSignature.activeSheet === nextBodyCanvasSignature.activeSheet
+    const sameBody = previousBodyCanvasSignature
+      && previousBodyCanvasSignature.presentation === cellPresentation
+      && previousBodyCanvasSignature.dpr === dpr
       && previousBodyCanvasSignature.bakedDrawingSignature === nextBodyCanvasSignature.bakedDrawingSignature
-      && previousBodyCanvasSignature.bodyHeight === nextBodyCanvasSignature.bodyHeight
-      && previousBodyCanvasSignature.bodyWidth === nextBodyCanvasSignature.bodyWidth
+      && previousBodyCanvasSignature.bodyHeight === bodyHeight
+      && previousBodyCanvasSignature.bodyWidth === bodyWidth
+      && previousBodyCanvasSignature.headerHeight === headerHeight
+      && previousBodyCanvasSignature.rowHeaderWidth === rowHeaderWidth
+      && previousBodyCanvasSignature.tableHeaderSignature === nextBodyCanvasSignature.tableHeaderSignature;
+    const sameWindow = sameBody
       && previousBodyCanvasSignature.colSignature === nextBodyCanvasSignature.colSignature
-      && previousBodyCanvasSignature.getCellData === nextBodyCanvasSignature.getCellData
-      && previousBodyCanvasSignature.headerHeight === nextBodyCanvasSignature.headerHeight
-      && previousBodyCanvasSignature.palette === nextBodyCanvasSignature.palette
-      && previousBodyCanvasSignature.rowHeaderWidth === nextBodyCanvasSignature.rowHeaderWidth
       && previousBodyCanvasSignature.rowSignature === nextBodyCanvasSignature.rowSignature
-      && previousBodyCanvasSignature.tableHeaderSignature === nextBodyCanvasSignature.tableHeaderSignature
-      && previousBodyCanvasSignature.viewportLeft === nextBodyCanvasSignature.viewportLeft
-      && previousBodyCanvasSignature.viewportTop === nextBodyCanvasSignature.viewportTop
-      && previousBodyCanvasSignature.zoomFactor === nextBodyCanvasSignature.zoomFactor
-    );
+      && previousBodyCanvasSignature.viewportLeft === drawingViewport.left
+      && previousBodyCanvasSignature.viewportTop === drawingViewport.top;
+    const shouldRepaintBody = !(sameWindow && previousBodyCanvasSignature.getCellData === getCellData);
+    // Repaint across the row so text spilling in either direction is also restored.
+    const editedRow = sameWindow && valueEdit && previousBodyCanvasSignature.revision + 1 === revision
+      && !getCellPreview && !getCellStyle && !formatDisplayedCell && !selectedChartId
+      && !activeSheet?.hasVerticalMerges && !activeSheet?.conditionalFormatRules.length
+      && !activeSheet?.sparklines.length && !effectiveTables.length && !getRowsBatchAsync
+      ? canvasRowHeaderCells.find(row => row.actualRow === valueEdit.row) : undefined;
     const shouldRepaintHeaders = !(
       previousHeaderCanvasSignature
       && previousHeaderCanvasSignature.activeSheet === nextHeaderCanvasSignature.activeSheet
@@ -13322,20 +13190,17 @@ function XlsxGrid({
       && previousHeaderCanvasSignature.viewportTop === nextHeaderCanvasSignature.viewportTop
       && previousHeaderCanvasSignature.zoomFactor === nextHeaderCanvasSignature.zoomFactor
     );
-    const canBlitBody = Boolean(
-      shouldRepaintBody
-      && previousBodyCanvasSignature
-      && previousBodyCanvasSignature.activeSheet === nextBodyCanvasSignature.activeSheet
-      && previousBodyCanvasSignature.bakedDrawingSignature === nextBodyCanvasSignature.bakedDrawingSignature
-      && previousBodyCanvasSignature.bodyHeight === nextBodyCanvasSignature.bodyHeight
-      && previousBodyCanvasSignature.bodyWidth === nextBodyCanvasSignature.bodyWidth
-      && previousBodyCanvasSignature.getCellData === nextBodyCanvasSignature.getCellData
-      && previousBodyCanvasSignature.headerHeight === nextBodyCanvasSignature.headerHeight
-      && previousBodyCanvasSignature.palette === nextBodyCanvasSignature.palette
-      && previousBodyCanvasSignature.rowHeaderWidth === nextBodyCanvasSignature.rowHeaderWidth
-      && previousBodyCanvasSignature.zoomFactor === nextBodyCanvasSignature.zoomFactor
-      && previousBodyCanvasSignature.tableHeaderSignature === nextBodyCanvasSignature.tableHeaderSignature
-    );
+    // A new synchronous row batch changes the lookup function even where the
+    // old and new viewports contain the same live worksheet cells.
+    const canReuseScrolledRows = sameBody && worksheet
+      && previousBodyCanvasSignature.revision === revision
+      && previousBodyCanvasSignature.viewportLeft === drawingViewport.left
+      && previousBodyCanvasSignature.colSignature === nextBodyCanvasSignature.colSignature
+      && Number.isInteger((drawingViewport.top - previousPaintedViewport.top) * dpr)
+      && !activeSheet?.hasVerticalMerges;
+    const canBlitBody = shouldRepaintBody && sameBody
+      && (previousBodyCanvasSignature.getCellData === getCellData || canReuseScrolledRows);
+    const clearBody = !canBlitBody && !editedRow;
     const canBlitTopHeader = Boolean(
       shouldRepaintHeaders
       && previousHeaderCanvasSignature
@@ -13391,10 +13256,10 @@ function XlsxGrid({
     };
     const bodyContexts: Record<FrozenDrawingPane, CanvasRenderingContext2D | null> = shouldRepaintBody
       ? {
-          corner: configureCanvas(cornerBodyCanvasRef.current, cornerBodyCanvasWidth, cornerBodyCanvasHeight, { clear: !canBlitBody }),
-          left: configureCanvas(leftBodyCanvasRef.current, leftBodyCanvasWidth, leftBodyCanvasHeight, { clear: !canBlitBody }),
-          scroll: configureCanvas(scrollBodyCanvasRef.current, scrollBodyCanvasWidth, scrollBodyCanvasHeight, { clear: !canBlitBody }),
-          top: configureCanvas(topBodyCanvasRef.current, topBodyCanvasWidth, topBodyCanvasHeight, { clear: !canBlitBody })
+          corner: configureCanvas(cornerBodyCanvasRef.current, cornerBodyCanvasWidth, cornerBodyCanvasHeight, { clear: clearBody }),
+          left: configureCanvas(leftBodyCanvasRef.current, leftBodyCanvasWidth, leftBodyCanvasHeight, { clear: clearBody }),
+          scroll: configureCanvas(scrollBodyCanvasRef.current, scrollBodyCanvasWidth, scrollBodyCanvasHeight, { clear: clearBody }),
+          top: configureCanvas(topBodyCanvasRef.current, topBodyCanvasWidth, topBodyCanvasHeight, { clear: clearBody })
         }
       : {
           corner: null,
@@ -13705,7 +13570,17 @@ function XlsxGrid({
         }
 
         let dirtyRects = buildFullCanvasDirtyRect(bounds.width, bounds.height);
-        if (canBlitBody) {
+        if (editedRow) {
+          if (editedRow.isFrozen !== (pane === "top" || pane === "corner")) continue;
+          const padding = 4 * zoomFactor;
+          const top = Math.floor((editedRow.localTop - padding) * dpr) / dpr;
+          const height = Math.ceil((editedRow.localTop + editedRow.height + padding) * dpr) / dpr - top;
+          dirtyRects = [{ left: 0, top, width: bounds.width, height }];
+          context.save();
+          context.beginPath();
+          context.rect(0, top, bounds.width, height);
+          context.clip();
+        } else if (canBlitBody) {
           const bufferCanvas = getBodyBlitBufferCanvas(pane);
           const deltaX = pane === "scroll" || pane === "top"
             ? drawingViewport.left - previousPaintedViewport.left
@@ -13799,6 +13674,11 @@ function XlsxGrid({
           }
         };
         for (const rowItem of paneAxisItems.rows) {
+          if ((editedRow || canReuseScrolledRows) && !activeSheet?.hasVerticalMerges) {
+            const top = (stickyTopByRow.get(rowItem.actualRow)
+              ?? (displayHeaderHeight + rowItem.start - drawingViewport.top)) - paneBoundsForCell.top;
+            if (!intersectsCanvasDirtyRects(0, top, paneBoundsForCell.width, rowItem.size, paneDirtyRects)) continue;
+          }
           for (const colItem of paneAxisItems.cols) {
           const cell = { row: rowItem.actualRow, col: colItem.actualCol };
           const anchorCell = resolveMergeAnchorCell(cell);
@@ -14367,6 +14247,7 @@ function XlsxGrid({
           continue;
         }
         drawBakedCanvasDrawings(pane, paneContext, bodyDirtyRectsByPane[pane]);
+        if (editedRow && bodyDirtyRectsByPane[pane].length) paneContext.restore();
       }
       canvasProfileBodyMs = canvasProfileTarget ? performance.now() - canvasProfileBodyStart : 0;
     }
@@ -14565,6 +14446,10 @@ function XlsxGrid({
     bakedCanvasDrawingSignature,
     bakedImageRects,
     bakedShapeRects,
+    cellPresentation,
+    valueEdit,
+    worksheet,
+    revision,
     canvasColumnHeaderCells,
     canvasPaneAxisItems,
     canvasRowHeaderCells,
@@ -15153,19 +15038,8 @@ function XlsxGrid({
 
     return resolveFrozenDrawingPane(
       rect,
-      frozenRows,
-      frozenCols,
-      displayActualRowHeights,
-      displayActualColWidths,
-      activeSheet?.freezePanes ?? null,
-      stickyTopByRow,
-      stickyLeftByCol,
-      {
-        defaultColWidth: displayDefaultColWidth,
-        defaultRowHeight: displayDefaultRowHeight,
-        headerHeight: displayHeaderHeight,
-        rowHeaderWidth: displayRowHeaderWidth
-      }
+      frozenRows.length > 0 ? frozenPaneBottom : null,
+      frozenCols.length > 0 ? frozenPaneRight : null
     ) === pane;
   }
 
@@ -16578,6 +16452,17 @@ function XlsxGrid({
     syncDrawingViewport(scroller, { immediate: true });
   }
 
+  const lastReveal = React.useRef<XlsxCellAddress | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    const target = controller.revealCell;
+    if (!target || lastReveal.current === target || isLoading) return;
+    const row = rowIndexByActual.get(target.row);
+    const col = colIndexByActual.get(target.col);
+    if (row === undefined || col === undefined) return;
+    lastReveal.current = target;
+    ensureCellVisible(row, col);
+  });
+
   function mergedNavigationIndices(cell: XlsxCellAddress, direction: string) {
     const range = findMergedRange(cell) ?? { start: cell, end: cell };
     const after = (indices: number[], boundary: number) => {
@@ -17956,6 +17841,7 @@ function XlsxGrid({
           editSize={axis => setContextMenu({ ...contextMenu, sizeAxis: axis })}
           editCell={() => startEditing(contextMenu.context.cell, undefined, "context-menu")}
           selectExtent={(kind) => selectContextExtent(kind, contextMenu.context.selection)}
+          getContextMenuActions={getContextMenuActions}
           renderContextMenu={renderContextMenu}
           contextMenuClassName={contextMenuClassName}
           contextMenuStyle={contextMenuStyle}
@@ -17978,6 +17864,7 @@ function XlsxViewerInner({
   experimentalCanvas = true,
   experimentalOfficeCharts,
   fileTooLargeState,
+  getCellPreview,
   getCellStyle,
   headerBackgroundColor,
   headerTextColor,
@@ -17990,6 +17877,7 @@ function XlsxViewerInner({
   onFormControlAction,
   onFormControlChange,
   renderChartLoading,
+  getContextMenuActions,
   renderContextMenu,
   renderHiddenRangeMarker,
   enableContextMenu = true,
@@ -18112,6 +18000,7 @@ function XlsxViewerInner({
                   experimentalCanvas={experimentalCanvas}
                   experimentalOfficeCharts={experimentalOfficeCharts}
                   fileTooLargeState={fileTooLargeState}
+                  getCellPreview={getCellPreview}
                   getCellStyle={getCellStyle}
                   highlightClassName={highlightClassName}
                   loadingComponent={loadingComponent}
@@ -18121,6 +18010,7 @@ function XlsxViewerInner({
                   palette={palette}
                   renderChartLoading={renderChartLoading}
                   renderHiddenRangeMarker={renderHiddenRangeMarker}
+                  getContextMenuActions={getContextMenuActions}
                   renderContextMenu={renderContextMenu}
                   enableContextMenu={enableContextMenu}
                   contextMenuClassName={contextMenuClassName}
@@ -18645,6 +18535,7 @@ export function useXlsxViewerThumbnails(
     getSheetImages,
     getSheetShapes,
     locale,
+    revision,
     workbook,
     sheets
   } = useXlsxViewer();
@@ -18658,9 +18549,9 @@ export function useXlsxViewerThumbnails(
     loaded: boolean;
     src: string;
   }>());
-  const workerThumbnailRowBatchCacheRef = React.useRef(new Map<XlsxSheetData, WorksheetBatchWindow>());
+  const workerThumbnailRowBatchCacheRef = React.useRef(new Map<XlsxSheetData, RowWindow & { cells: Map<string, BatchedCellData> }>());
   const workerThumbnailRowBatchRequestRef = React.useRef(
-    new Map<XlsxSheetData, ThumbnailWorkerRowBatchRequest>()
+    new Map<XlsxSheetData, RowWindow>()
   );
   const isMountedRef = React.useRef(false);
   const [thumbnailImageLoadVersion, setThumbnailImageLoadVersion] = React.useState(0);
@@ -18730,7 +18621,7 @@ export function useXlsxViewerThumbnails(
 
           workerThumbnailRowBatchCacheRef.current.set(
             sheet,
-            buildWorksheetBatchWindow(rows, sheet, request.startRow, request.endRow)
+            { ...request, cells: buildBatchedCells(rows, sheet) }
           );
           if (isMountedRef.current) {
             setWorkerThumbnailRowBatchVersion((version) => version + 1);
@@ -19471,6 +19362,7 @@ export function useXlsxViewerThumbnails(
     includeHeaders,
     palette,
     resolution,
+    revision,
     sheets,
     thumbnailImageLoadVersion,
     workerThumbnailRowBatchVersion,

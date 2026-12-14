@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { growScrollDisplayLimit, minimumVisibleExtent } from "./scroll-display-limit.ts";
+import { coversRows, growScrollDisplayLimit, minimumVisibleExtent, resolveCanvasScrollAxis, viewportRowWindows } from "./scroll-display-limit.ts";
 
 for (const { axis, initial, growth, maximum } of [
   { axis: "rows", initial: 200, growth: 200, maximum: 450 },
@@ -34,4 +34,37 @@ test("opening a worksheet with hidden leading rows still exposes visible headers
   assert.equal(minimumVisibleExtent(3, [3, 4], 20), 3);
   assert.equal(minimumVisibleExtent(3, [0, 1, 2, 3], 5), 5);
   assert.equal(minimumVisibleExtent(3, [0, 1, 2, 3, 4], 5), 3);
+});
+
+test("canvas repaint thresholds shrink with the space remaining after headers and frozen cells", () => {
+  for (const [viewport, frozenEnd, buffer] of [[120, 24, 96], [215, 124, 91], [320, 319, 1]]) {
+    const axis = resolveCanvasScrollAxis(viewport, frozenEnd);
+    assert.equal(axis.buffer, buffer);
+    assert.ok(axis.syncThreshold > 0 && axis.syncThreshold < buffer);
+  }
+});
+
+test("canvas scrolling preserves the full buffer on large axes and ignores an empty axis", () => {
+  assert.deepEqual(resolveCanvasScrollAxis(900, 40), { size: 860, buffer: 480, syncThreshold: 384 });
+  assert.deepEqual(resolveCanvasScrollAxis(20, 24), { size: 0, buffer: 0, syncThreshold: Infinity });
+});
+
+test("row reads skip the gap between pinned rows and the viewport", () => {
+  const windows = viewportRowWindows([0, 1, 900000, 900001], 48);
+  assert.deepEqual(windows, [
+    { startRow: 0, endRow: 49 },
+    { startRow: 899952, endRow: 900049 }
+  ]);
+  assert.ok(coversRows(windows, 0, 1));
+  assert.ok(coversRows(windows, 899980, 900010));
+  assert.ok(!coversRows(windows, 1000));
+  assert.ok(!coversRows(windows, 1, 900000));
+});
+
+test("nearby rows share a single read without fetching duplicates", () => {
+  assert.deepEqual(viewportRowWindows([], 2), []);
+  assert.deepEqual(viewportRowWindows([0, 0, 4, 9, 21], 2), [
+    { startRow: 0, endRow: 11 },
+    { startRow: 19, endRow: 23 }
+  ]);
 });

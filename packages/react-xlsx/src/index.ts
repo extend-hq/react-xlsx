@@ -53,6 +53,8 @@ export type {
   XlsxDisplayedCellFormatter,
   XlsxCopyOptions,
   XlsxContextMenuAction,
+  XlsxCustomMenuAction,
+  XlsxCellEdit,
   XlsxContextMenuActionId,
   XlsxContextMenuContext,
   XlsxContextMenuRenderProps,
@@ -119,3 +121,4 @@ export type {
   UseXlsxViewerThumbnailsOptions,
   XlsxViewerTables
 } from "./types";
+export { XlsxProposalReview, type XlsxProposalReviewProps, type XlsxProposalReviewRenderProps } from "./proposal-review";

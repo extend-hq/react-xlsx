@@ -2,11 +2,11 @@
   "repository": "https://github.com/guseggert/duke-sheets.git",
   "commit": "76f1722e7e101528b31ec224c742a42b0ff57064",
   "version": "0.1.24",
-  "sourceDigest": "861fdf5c64378ab6816234f531f69e1909aa8883fa3a9a950aca1239aaca092f",
+  "sourceDigest": "321658860724ee67b91df93ca37d84819b29338c727bd5aa2be90ac1ac3da94e",
   "outputs": {
     "duke_sheets_wasm.js": "e6319eadf08aac957e94d940dc1d196cdb93539e9c9aa670974b02a368d9b77d",
     "duke_sheets_wasm.d.ts": "8fd70fbfd0c6afa1427dba80f7f30a9d95a4300dcbfa148ac49e9361c3a2e8f1",
-    "duke_sheets_wasm_bg.wasm": "37443352465ae0632684ab4e3b76589c67b19c2995af83699723f47718078394",
+    "duke_sheets_wasm_bg.wasm": "9a133c19e95a5f1e5f71e6fbfc01d0043bc529e10b67da6c09c58f2092d6afe8",
     "duke_sheets_wasm_bg.wasm.d.ts": "db92e2077b2e591eb6a57073229450be0050d7154ba6e6c13beca27f79dd7880",
     "LICENSE": "ebb2e920800c6353474e3e23d84f714ee8aaecd8f5a71851aa03594a4129d855"
   }

@@ -37,7 +37,7 @@ if (params.get("mode") === "vanilla") {
     const [extra,setExtra]=React.useState({});
     api.controller=controller;
     api.setOptions=(next:any)=>setExtra(previous=>({...previous,...next}));
-    return <XlsxViewer {...options} controller={controller} renderCellEditorOverlay={params.get("enabled")==="false"?undefined:session=>{api.session=session;return <FormulaEditorDemo session={session} isDark={params.get("dark")==="true"}/>;}} {...extra}/>;
+    return <XlsxViewer {...options} controller={controller} renderCellEditorOverlay={params.get("enabled")==="false"?undefined:session=>{api.session=session;return <FormulaEditorDemo onWriteFormula={() => session.preview("=SUM(10,20,30)")} session={session} isDark={params.get("dark")==="true"}/>;}} {...extra}/>;
   }
   const root=createRoot(document.getElementById("root")!);
   api.viewer={destroy:()=>root.unmount()};

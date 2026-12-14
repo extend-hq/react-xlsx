@@ -487,10 +487,10 @@ index 710ff78..0722a11 100644
  pub mod row;
 diff --git a/crates/duke-sheets-core/src/pivot.rs b/crates/duke-sheets-core/src/pivot.rs
 new file mode 100644
-index 0000000..99eb50d
+index 0000000..87df7b4
 --- /dev/null
 +++ b/crates/duke-sheets-core/src/pivot.rs
-@@ -0,0 +1,3354 @@
+@@ -0,0 +1,3411 @@
 +use crate::{CellAddress, CellError, CellRange, CellValue, Color, Error, Result, Style, Workbook};
 +use chrono::{Datelike, Duration, NaiveDate, Timelike};
 +use std::collections::{BTreeMap, BTreeSet};
@@ -547,6 +547,18 @@ index 0000000..99eb50d
 +            Self::Error(s) => CellValue::Error(CellError::parse(s).unwrap_or(CellError::Value)),
 +        }
 +    }
++    fn member_label(key: Option<&String>, label: String) -> Self {
++        if let Some(key) = key {
++            if key.starts_with("n:") || key.starts_with("b:") {
++                let value = Self::from_key(key);
++                if value.caption() == label {
++                    return value;
++                }
++            }
++        }
++        Self::Text(label)
++    }
++
 +    pub fn from_key(key: &str) -> Self {
 +        let (kind, value) = key.split_once(':').unwrap_or(("s", key));
 +        match kind {
@@ -619,6 +631,27 @@ index 0000000..99eb50d
 +    pub headers: Vec<PivotHeader>,
 +    pub preserved_parts: Vec<PivotPreservedPart>,
 +}
++impl PivotTable {
++    pub fn data_offsets(&self) -> (usize, usize) {
++        let compact = self.layout == "compact";
++        let values_on_rows = self.values_on_rows && !self.values.is_empty();
++        let row_width = if self.rows.is_empty()
++            && self.columns.is_empty()
++            && self.values.len() == 1
++            && !values_on_rows
++        {
++            0
++        } else if compact {
++            1
++        } else {
++            self.rows.len().max(1) + usize::from(values_on_rows)
++        };
++        let header_height =
++            1 + self.columns.len() + usize::from(!values_on_rows && self.values.len() > 1);
++        (header_height, row_width)
++    }
++}
++
 +impl Default for PivotTable {
 +    fn default() -> Self {
 +        Self {
@@ -2602,15 +2635,11 @@ index 0000000..99eb50d
 +    } else {
 +        pivot.values.len().max(1)
 +    };
-+    let row_width = (if pivot.layout == "compact" {
-+        1
-+    } else {
-+        pivot.rows.len().max(1)
-+    }) + usize::from(values_on_rows && !compact_values);
-+    let column_depth = pivot.columns.len().max(1);
++    let (header_height, row_width) = pivot.data_offsets();
++    let column_header = usize::from(!pivot.columns.is_empty());
++    let label_height = header_height - column_header;
 +    let leading_values_header =
 +        !values_on_rows && pivot.values.len() > 1 && pivot.columns.is_empty();
-+    let header_height = column_depth + usize::from(!values_on_rows && pivot.values.len() > 1);
 +    let page_height = if pivot.report_filters.is_empty() {
 +        0
 +    } else {
@@ -2682,18 +2711,40 @@ index 0000000..99eb50d
 +            None,
 +        );
 +    }
-+    if pivot.layout == "compact" {
++    if let Some(axis) = pivot.columns.first() {
++        if !pivot.rows.is_empty() && pivot.values.len() == 1 && !values_on_rows {
++            push(
++                page_height,
++                0,
++                PivotValue::Text(pivot.values[0].name.clone()),
++                "header",
++                vec![],
++                vec![],
++                None,
++            );
++        }
++        let caption = if pivot.layout == "compact" {
++            "Column Labels".into()
++        } else {
++            axis.name
++                .clone()
++                .unwrap_or_else(|| pivot.fields[axis.field].name.clone())
++        };
++        push(
++            page_height,
++            row_width,
++            PivotValue::Text(caption),
++            "header",
++            vec![],
++            vec![],
++            None,
++        );
++    }
++    if pivot.layout == "compact" && !pivot.rows.is_empty() {
 +        push(
 +            page_height + header_height - 1,
 +            0,
-+            PivotValue::Text(
-+                if pivot.rows.is_empty() {
-+                    "Values"
-+                } else {
-+                    "Row Labels"
-+                }
-+                .into(),
-+            ),
++            PivotValue::Text("Row Labels".into()),
 +            "header",
 +            vec![],
 +            vec![],
@@ -2731,7 +2782,7 @@ index 0000000..99eb50d
 +    for (ci, column) in cols.iter().enumerate() {
 +        for (measure, data) in pivot.values.iter().take(column_multiplier).enumerate() {
 +            let col = row_width + ci * column_multiplier + measure;
-+            for depth in 0..header_height {
++            for depth in 0..label_height {
 +                let label = if leading_values_header && depth == 0 {
 +                    if ci == 0 && measure == 0 {
 +                        "Values".into()
@@ -2747,9 +2798,7 @@ index 0000000..99eb50d
 +                        } else {
 +                            "Grand Total".into()
 +                        }
-+                    } else if depth == header_height - 1
-+                        && !values_on_rows
-+                        && pivot.values.len() > 1
++                    } else if depth == label_height - 1 && !values_on_rows && pivot.values.len() > 1
 +                    {
 +                        data.name.clone()
 +                    } else {
@@ -2762,15 +2811,15 @@ index 0000000..99eb50d
 +                    } else {
 +                        label
 +                    }
-+                } else if depth == header_height - 1 && !values_on_rows && pivot.values.len() > 1 {
++                } else if depth == label_height - 1 && !values_on_rows && pivot.values.len() > 1 {
 +                    data.name.clone()
 +                } else {
 +                    String::new()
 +                };
 +                push(
-+                    page_height + depth,
++                    page_height + column_header + depth,
 +                    col,
-+                    PivotValue::Text(label),
++                    PivotValue::member_label(column.keys.get(depth), label),
 +                    "header",
 +                    vec![],
 +                    column.keys.clone(),
@@ -2783,9 +2832,9 @@ index 0000000..99eb50d
 +        for (ci, column) in cols.iter().enumerate() {
 +            for (depth, key) in column.keys.iter().enumerate() {
 +                push(
-+                    page_height + depth,
++                    page_height + column_header + depth,
 +                    row_width + ci,
-+                    PivotValue::Text(PivotValue::from_key(key).caption()),
++                    PivotValue::member_label(Some(key), PivotValue::from_key(key).caption()),
 +                    "header",
 +                    vec![],
 +                    column.keys.clone(),
@@ -2799,7 +2848,13 @@ index 0000000..99eb50d
 +        let row = &rows[*row_index];
 +        let measure_row = measure_slot.unwrap_or(0);
 +        let r = page_height + header_height + slot;
-+        let base_label = if row.kind == "grand" {
++        let measure_label = pivot.rows.is_empty()
++            && !pivot.columns.is_empty()
++            && pivot.values.len() == 1
++            && !values_on_rows;
++        let base_label = if measure_label {
++            pivot.values[0].name.clone()
++        } else if row.kind == "grand" {
 +            "Grand Total".into()
 +        } else if let Some(key) = row.keys.last() {
 +            let label = PivotValue::from_key(key).caption();
@@ -2811,7 +2866,7 @@ index 0000000..99eb50d
 +        } else {
 +            String::new()
 +        };
-+        if pivot.layout == "compact" {
++        if pivot.layout == "compact" && row_width > 0 {
 +            let (label, kind) = if compact_values && !*label_only {
 +                if row.kind == "grand" {
 +                    (format!("Total {}", pivot.values[measure_row].name), "grand")
@@ -2836,7 +2891,7 @@ index 0000000..99eb50d
 +            push(
 +                r,
 +                0,
-+                PivotValue::Text(label),
++                PivotValue::member_label(row.keys.last(), label),
 +                kind,
 +                row.keys.clone(),
 +                vec![],
@@ -2844,7 +2899,9 @@ index 0000000..99eb50d
 +            );
 +        } else {
 +            for index in 0..row_width - usize::from(values_on_rows) {
-+                let label = if values_on_rows && measure_row > 0 && !pivot.repeat_labels {
++                let label = if measure_label && index == 0 {
++                    base_label.clone()
++                } else if values_on_rows && measure_row > 0 && !pivot.repeat_labels {
 +                    String::new()
 +                } else if row.kind == "grand" && index == 0 {
 +                    "Grand Total".into()
@@ -2862,7 +2919,7 @@ index 0000000..99eb50d
 +                push(
 +                    r,
 +                    index,
-+                    PivotValue::Text(label),
++                    PivotValue::member_label(row.keys.get(index), label),
 +                    row.kind,
 +                    row.keys.clone(),
 +                    vec![],
@@ -5516,10 +5573,10 @@ index c0341db..5c0a8fc 100644
      }
 diff --git a/crates/duke-sheets-xlsx/src/pivots.rs b/crates/duke-sheets-xlsx/src/pivots.rs
 new file mode 100644
-index 0000000..f00ff95
+index 0000000..de0d980
 --- /dev/null
 +++ b/crates/duke-sheets-xlsx/src/pivots.rs
-@@ -0,0 +1,2838 @@
+@@ -0,0 +1,2828 @@
 +use std::collections::{BTreeMap, HashMap, HashSet};
 +use std::io::{Cursor, Read, Seek, Write};
 +use std::sync::{Mutex, OnceLock};
@@ -7413,17 +7470,7 @@ index 0000000..f00ff95
 +    ] {
 +        def = attr_bool(def, key, value);
 +    }
-+    let row_width = (if pivot.rows.is_empty() {
-+        1
-+    } else if pivot.layout == "compact" {
-+        1
-+    } else {
-+        pivot.rows.len()
-+    }) + usize::from(pivot.values_on_rows && pivot.layout != "compact");
-+    let values_only_header =
-+        !pivot.values_on_rows && pivot.values.len() > 1 && pivot.columns.is_empty();
-+    let header_height =
-+        pivot.columns.len().max(1) + usize::from(!pivot.values_on_rows && pivot.values.len() > 1);
++    let (header_height, row_width) = pivot.data_offsets();
 +    let page_height = if pivot.report_filters.is_empty() {
 +        0
 +    } else {
@@ -7435,7 +7482,7 @@ index 0000000..f00ff95
 +    output_range.start.row += page_height as u32;
 +    let mut location = Node::new("location")
 +        .set("ref", output_range.to_a1_string())
-+        .set("firstHeaderRow", usize::from(values_only_header))
++        .set("firstHeaderRow", 1)
 +        .set("firstDataRow", header_height)
 +        .set("firstDataCol", row_width);
 +    if !pivot.report_filters.is_empty() {

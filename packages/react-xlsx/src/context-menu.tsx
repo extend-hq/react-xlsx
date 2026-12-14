@@ -66,8 +66,8 @@ export function resolveMenuPaletteStyle(palette: ViewerPalette): React.CSSProper
 
 export function XlsxContextMenu({
   context, position, controller, palette, closeMenu, editCell, selectExtent, canResize, editSize,
-  renderContextMenu, contextMenuClassName, contextMenuStyle, hiddenRange
-}: Pick<XlsxViewerProps, "renderContextMenu" | "contextMenuClassName" | "contextMenuStyle"> & {
+  getContextMenuActions, renderContextMenu, contextMenuClassName, contextMenuStyle, hiddenRange
+}: Pick<XlsxViewerProps, "getContextMenuActions" | "renderContextMenu" | "contextMenuClassName" | "contextMenuStyle"> & {
   context: XlsxContextMenuContext;
   hiddenRange?: { start: number; end: number };
   position: { x: number; y: number };
@@ -183,6 +183,13 @@ export function XlsxContextMenu({
       ] },
 
   ] : hiddenRange ? (canChangeVisibility ? [unhide] : []) : isHeader ? headerActions : cellActions;
+  const customActions = getContextMenuActions?.(context) ?? [];
+  if (customActions.length) {
+    if (actions[0]) actions[0] = { ...actions[0], separatorBefore: true };
+    actions.unshift(...customActions.map(action => ({
+      id: `custom:${action.id}` as const, label: action.label, disabled: action.disabled
+    })));
+  }
   const findAction = (items: XlsxContextMenuAction[], id: XlsxContextMenuActionId): XlsxContextMenuAction | undefined => {
     for (const item of items) {
       if (item.disabled) continue;
@@ -253,6 +260,13 @@ export function XlsxContextMenu({
     setErrorKey(null);
     setErrorMessage(null);
     try {
+      if (id.startsWith("custom:")) {
+        const custom = customActions.find(item => `custom:${item.id}` === id);
+        if (!custom) return false;
+        await custom.run(context, abortController.signal);
+        if (aliveRef.current) closeMenu(false);
+        return true;
+      }
       if (id.startsWith("chartType:") && context.chart) {
         if (!await controller.changeChartType(context.chart.id, id.slice("chartType:".length))) throw new MenuActionError("actionFailed");
         closeMenu();
