@@ -1,3 +1,4 @@
+import { chartMayReadCell } from "./value-edit";
 import { parseWorkbookXml, serializeWorkbookXml } from "./workbook-xml";
 import { getBuiltinChartColor, getBuiltinChartSurfaceStyle, resolveBuiltinChartColor } from "./builtin-chart-styles";
 import type { Workbook } from "./duke-sheets/generated/duke_sheets_wasm.js";
@@ -5,6 +6,7 @@ import { collectChartsheetDrawingOrigins } from "./chartsheet-payload";
 import { strFromU8, strToU8 } from "fflate";
 import type { WorkbookImageAssets, WorkbookImageSheetOrigin } from "./images";
 import type {
+  XlsxCellAddress,
   XlsxChart,
   XlsxChartAxis,
   XlsxChartDataLabels,
@@ -4336,11 +4338,31 @@ export function refreshChartRenderSource(
   return next;
 }
 
+export function reusableChartsAfterValueEdit(
+  assets: WorkbookChartAssets,
+  images: WorkbookImageAssets,
+  sheet: { name: string; workbookSheetIndex: number },
+  cell: XlsxCellAddress
+) {
+  const reusable = new Map<string, XlsxChart>();
+  if (images.dirtyArchivePaths.size) return reusable;
+  for (const charts of assets.chartsByWorkbookSheetIndex) {
+    for (const chart of charts) {
+      if (!chart.chartPath || chart.raw?.pivotSource) continue;
+      const bytes = images.archive[normalizeArchivePath(chart.chartPath)];
+      if (!bytes || chartMayReadCell(bytes, chart.workbookSheetIndex, sheet, cell)) continue;
+      reusable.set(chart.chartPath, chart);
+    }
+  }
+  return reusable;
+}
+
 export function hydrateWorkbookChartStyles(
   chartsByWorkbookSheetIndex: XlsxChart[][],
   imageAssets: Pick<WorkbookImageAssets, "archive" | "sheetOrigins" | "themePalette">,
   chartsheets: XlsxChartsheet[] = [],
-  workbook?: Workbook
+  workbook?: Workbook,
+  reusable?: ReadonlyMap<string, XlsxChart>
 ) {
   const resolveReference = createArchiveChartReferenceResolver(imageAssets.archive);
   const chartOriginsById = new Map<string, WorkbookChartOrigin>();
@@ -4361,7 +4383,12 @@ export function hydrateWorkbookChartStyles(
     }
   }
   for (const charts of chartsByWorkbookSheetIndex) {
-    for (const chart of charts) {
+    for (const [index, chart] of charts.entries()) {
+      const prior = chart.chartPath && reusable?.get(chart.chartPath);
+      if (prior && prior.id === chart.id && prior.workbookSheetIndex === chart.workbookSheetIndex) {
+        charts[index] = prior;
+        continue;
+      }
       applyChartStyleFromXml(chart, chart.chartPath, imageAssets.archive, imageAssets.themePalette, resolveReference, workbook);
       applyBuiltinChartDefaults(chart, imageAssets.themePalette);
     }
@@ -4493,7 +4520,8 @@ export function loadWorkbookChartAssets(
   workbook: Workbook,
   imageAssets: Pick<WorkbookImageAssets, "archive" | "sheetOrigins" | "themePalette"> | null,
   visibleSheetIndexByWorkbookSheetIndex: Map<number, number>,
-  showHiddenSheets = false
+  showHiddenSheets = false,
+  reusable?: ReadonlyMap<string, XlsxChart>
 ): WorkbookChartAssets {
   const excludedChartIds = new Set<string>();
   const chartsByWorkbookSheetIndex = Array.from({ length: workbook.sheetCount }, (_, workbookSheetIndex) => {
@@ -4551,7 +4579,7 @@ export function loadWorkbookChartAssets(
   }
   const tabs = buildTabs(workbook, chartsheets, visibleSheetIndexByWorkbookSheetIndex, showHiddenSheets);
   const chartOriginsById = imageAssets
-    ? hydrateWorkbookChartStyles(chartsByWorkbookSheetIndex, imageAssets, chartsheets, workbook)
+    ? hydrateWorkbookChartStyles(chartsByWorkbookSheetIndex, imageAssets, chartsheets, workbook, reusable)
     : new Map<string, WorkbookChartOrigin>();
 
   if (imageAssets) {

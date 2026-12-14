@@ -285,10 +285,27 @@ function useStyleActions() {
   return { applyStyle, canEdit, canMerge: selectionRanges.length === 1 && canEdit, hasSelection: selectionRanges.length > 0, isReadOnly };
 }
 
-function HomeRibbon() {
+function useHomeRibbonProps() {
   const { canChangeVisibility, hideRows, unhideRows, hideColumns, unhideColumns } = useXlsxViewerLayout();
   const { applyStyle, canEdit, canMerge, hasSelection } = useStyleActions();
   const { canRedo, canUndo, mergeSelection, redo, undo, unmergeSelection } = useXlsxViewerEditing();
+  // The controls only need to render when their enabled state changes. Commands
+  // still need the selection from the latest committed render.
+  const commands = { applyStyle, hideRows, unhideRows, hideColumns, unhideColumns, mergeSelection, unmergeSelection, redo, undo };
+  const actions = React.useRef(commands);
+  React.useLayoutEffect(() => { actions.current = commands; });
+  return { actions, canChangeVisibility, canEdit, canMerge, canRedo, canUndo, hasSelection };
+}
+
+function HomeRibbon() {
+  const props = useHomeRibbonProps();
+  return <HomeRibbonControls {...props} />;
+}
+
+const HomeRibbonControls = React.memo(function HomeRibbonControls({
+  actions, canChangeVisibility, canEdit, canMerge, canRedo, canUndo, hasSelection,
+}: ReturnType<typeof useHomeRibbonProps>) {
+  const applyStyle = (style: XlsxCellStyleInput) => actions.current.applyStyle(style);
   const [fontFamily, setFontFamily] = React.useState<string>("Aptos");
   const [fontSize, setFontSize] = React.useState("11");
   const [fontColor, setFontColor] = React.useState("#C00000");
@@ -302,10 +319,10 @@ function HomeRibbon() {
   return (
     <>
       <RibbonGroup>
-        <RibbonButton disabled={!canUndo} label="Undo" onClick={undo} shortcut="⌘Z">
+        <RibbonButton disabled={!canUndo} label="Undo" onClick={() => actions.current.undo()} shortcut="⌘Z">
           <Undo2 />
         </RibbonButton>
-        <RibbonButton disabled={!canRedo} label="Redo" onClick={redo} shortcut="⌘⇧Z">
+        <RibbonButton disabled={!canRedo} label="Redo" onClick={() => actions.current.redo()} shortcut="⌘⇧Z">
           <Redo2 />
         </RibbonButton>
       </RibbonGroup>
@@ -444,11 +461,11 @@ function HomeRibbon() {
             render={<RibbonMenuButton disabled={!canMerge} icon={<TableCellsMerge />} label="Merge" />}
           />
           <MenuPopup align="start" className="w-44">
-            <MenuItem onClick={() => mergeSelection("center")}>Merge &amp; Center</MenuItem>
-            <MenuItem onClick={() => mergeSelection("across")}>Merge Across</MenuItem>
-            <MenuItem onClick={() => mergeSelection()}>Merge Cells</MenuItem>
+            <MenuItem onClick={() => actions.current.mergeSelection("center")}>Merge &amp; Center</MenuItem>
+            <MenuItem onClick={() => actions.current.mergeSelection("across")}>Merge Across</MenuItem>
+            <MenuItem onClick={() => actions.current.mergeSelection()}>Merge Cells</MenuItem>
             <MenuSeparator />
-            <MenuItem onClick={unmergeSelection}>Unmerge Cells</MenuItem>
+            <MenuItem onClick={() => actions.current.unmergeSelection()}>Unmerge Cells</MenuItem>
           </MenuPopup>
         </Menu>
       </RibbonGroup>
@@ -512,11 +529,11 @@ function HomeRibbon() {
             <MenuSub>
               <MenuSubTrigger>Hide &amp; Unhide</MenuSubTrigger>
               <MenuSubPopup>
-                <MenuItem onClick={() => hideRows()}>Hide Rows</MenuItem>
-                <MenuItem onClick={() => hideColumns()}>Hide Columns</MenuItem>
+                <MenuItem onClick={() => actions.current.hideRows()}>Hide Rows</MenuItem>
+                <MenuItem onClick={() => actions.current.hideColumns()}>Hide Columns</MenuItem>
                 <MenuSeparator />
-                <MenuItem onClick={() => unhideRows()}>Unhide Rows</MenuItem>
-                <MenuItem onClick={() => unhideColumns()}>Unhide Columns</MenuItem>
+                <MenuItem onClick={() => actions.current.unhideRows()}>Unhide Rows</MenuItem>
+                <MenuItem onClick={() => actions.current.unhideColumns()}>Unhide Columns</MenuItem>
               </MenuSubPopup>
             </MenuSub>
           </MenuPopup>
@@ -524,7 +541,7 @@ function HomeRibbon() {
       </RibbonGroup>
     </>
   );
-}
+});
 
 function InsertRibbon({
   onLoadSample,
@@ -977,7 +994,6 @@ function SheetTabs() {
   const { activeSheetIndex, setActiveSheetIndex, sheets } = useXlsxViewer();
   const { addSheet } = useXlsxViewerEditing();
   const { isReadOnly } = useStyleActions();
-  const { thumbnails } = useXlsxViewerThumbnails({ includeHeaders: true, resolution: { maxHeight: 132, maxWidth: 200 } });
 
   return (
     <div className="flex h-8 shrink-0 items-stretch bg-chrome">
@@ -1035,7 +1051,7 @@ function SheetTabs() {
                 {sheet.name}
               </TooltipTrigger>
               <TooltipPopup className="p-1" side="top">
-                <SheetThumbnail name={sheet.name} thumbnail={thumbnails[index] ?? null} />
+                <SheetThumbnail name={sheet.name} index={index} />
               </TooltipPopup>
             </Tooltip>
           );
@@ -1045,13 +1061,9 @@ function SheetTabs() {
   );
 }
 
-function SheetThumbnail({
-  name,
-  thumbnail,
-}: {
-  name: string;
-  thumbnail: ReturnType<typeof useXlsxViewerThumbnails>["thumbnails"][number] | null;
-}) {
+function SheetThumbnail({ name, index }: { name: string; index: number }) {
+  const { thumbnails } = useXlsxViewerThumbnails({ includeHeaders: true, resolution: { maxHeight: 132, maxWidth: 200 } });
+  const thumbnail = thumbnails[index];
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
   React.useEffect(() => {
@@ -1269,7 +1281,18 @@ export function App() {
     pendingHighlightSampleRef.current = { autoScroll };
     setSource({ type: "url", src: HIGHLIGHT_DEMO_URL, fileName: "crazy-chart-zoo-subtypes.xlsx" });
   }, []);
-  const openFilePicker = () => fileInputRef.current?.click();
+  const openFilePicker = React.useCallback(() => fileInputRef.current?.click(), []);
+  const ribbon = React.useMemo(() => (
+    <Ribbon
+      agentToggle={<AgentToggle open={chat.open} onOpenChange={chat.setOpen} running={chat.running} />}
+      onClear={() => setSource(null)}
+      onLoadPivotSample={loadPivotSample}
+      onLoadHighlightSample={loadHighlightSample}
+      onLoadSample={loadSample}
+      onLoadUrl={loadUrl}
+      onOpenFile={openFilePicker}
+    />
+  ), [chat.open, chat.running, chat.setOpen, loadHighlightSample, loadPivotSample, loadSample, loadUrl, openFilePicker]);
   const isFileDrag = (event: React.DragEvent) => event.dataTransfer.types.includes("Files");
 
   return (
@@ -1317,15 +1340,7 @@ export function App() {
         <XlsxViewerProvider controller={controller} isDark={settings.documentDark}>
           <PivotPlaygroundProvider>
             <TitleBar onOpenFile={openFilePicker} />
-            <Ribbon
-              agentToggle={<AgentToggle open={chat.open} onOpenChange={chat.setOpen} running={chat.running} />}
-              onClear={() => setSource(null)}
-              onLoadPivotSample={loadPivotSample}
-              onLoadHighlightSample={loadHighlightSample}
-              onLoadSample={loadSample}
-              onLoadUrl={loadUrl}
-              onOpenFile={openFilePicker}
-            />
+            {ribbon}
             <FormulaBar />
             <main className="relative flex min-h-0 flex-1">
               <PivotPlaygroundLayout>
@@ -1336,8 +1351,8 @@ export function App() {
                   emptyState={<EmptyWorkbook onLoadSample={loadSample} onOpenFile={openFilePicker} />}
                   experimentalCanvas={settings.experimentalCanvas}
                   fileTooLargeState={<div className="grid h-full place-items-center text-sm font-medium">File is too large</div>}
-                  getCellPreview={getCellPreview}
-                  getCellStyle={getCellStyle}
+                  getCellPreview={chat.previewCells.size ? getCellPreview : undefined}
+                  getCellStyle={settings.bandedRows || chat.previewCells.size ? getCellStyle : undefined}
                   height="100%"
                   highlightClassName={settings.customHighlightStyle ? "playground-range-highlight" : undefined}
                   isDark={settings.documentDark}

@@ -25,3 +25,25 @@ export function resolveCanvasScrollAxis(viewportSize: number, frozenEnd: number)
   const syncThreshold = buffer > 0 ? buffer * 0.8 : Infinity;
   return { size, buffer, syncThreshold };
 }
+
+export type RowWindow = { startRow: number; endRow: number };
+
+// Frozen rows and the scroll position can be far apart in worksheet coordinates.
+export function viewportRowWindows(sortedRows: readonly number[], overscan: number) {
+  const windows: RowWindow[] = [];
+  for (const row of sortedRows) {
+    const startRow = Math.max(0, row - overscan);
+    const endRow = row + overscan;
+    const last = windows.at(-1);
+    if (last && startRow <= last.endRow + 1) {
+      last.endRow = endRow;
+    } else {
+      windows.push({ startRow, endRow });
+    }
+  }
+  return windows;
+}
+
+export function coversRows(windows: readonly RowWindow[], start: number, end = start) {
+  return windows.some(({ startRow, endRow }) => startRow <= start && endRow >= end);
+}
