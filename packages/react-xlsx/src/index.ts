@@ -121,4 +121,3 @@ export type {
   UseXlsxViewerThumbnailsOptions,
   XlsxViewerTables
 } from "./types";
-export { XlsxProposalReview, type XlsxProposalReviewProps, type XlsxProposalReviewRenderProps } from "./proposal-review";

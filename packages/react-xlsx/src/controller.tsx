@@ -1,5 +1,3 @@
-import type { XlsxAgentOperation } from "./agent/commands";
-import { applyWorkbookCommands } from "./agent/package";
 import type { CellChange } from "./cell-package";
 import { preservesSheetBounds, workbookHasFormulas, type ValueEdit } from "./value-edit";
 import { addSelectionRange, bandIndices, clipboardBands, resolveFreezePanesCell, withoutHiddenBands } from "./selection-ranges";
@@ -3722,7 +3720,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     setImageRect(id, nextRect);
   }, [getActiveWorksheet, getColumnWidthPx, getImageById, getRowHeightPx, setImageRect]);
 
-  const applyWorkbookOperations = React.useCallback(async (operations: readonly XlsxAgentOperation[], turnId?: string, signal?: AbortSignal) => {
+  const transformWorkbook = React.useCallback(async (transform: Parameters<XlsxViewerController["transformWorkbook"]>[0], turnId?: string, signal?: AbortSignal) => {
     const before = createHistoryEntry();
     if (!before || !workbook || readOnly || !activeSheet) throw new Error("Workbook is not editable.");
     const epoch = ++drawingMutationEpoch.current;
@@ -3739,7 +3737,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     check();
     configureWorkbookArchiveDecoder(wasm.decodeArchive);
     configureWorkbookXmlDecoder(wasm.parseXmlTree);
-    const bytes = applyWorkbookCommands(wasm.Workbook, source, operations, locale);
+    const { bytes, activeSheetName } = transform(source, activeSheet.name, locale);
     const next = wasm.Workbook.fromBytes(bytes);
     let assets: WorkbookImageAssets | null = null;
     try {
@@ -3766,11 +3764,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
     setSelectedChartId(null);
     setSelectedChartElement(null);
     setSortState(null);
-    let target = activeSheet.name;
-    for (const op of operations) {
-      if (op.kind === "xlsx_sheet" && op.action === "rename" && op.sheet === target) target = op.newName!;
-    }
-    const index = Math.max(0, next.sheetNames.indexOf(target));
+    const index = Math.max(0, next.sheetNames.indexOf(activeSheetName ?? activeSheet.name));
     const tabIndex = chartAssetsRef.current?.tabs.findIndex(t => t.kind === "sheet" && t.name === next.sheetNames[index]) ?? -1;
     const tab = chartAssetsRef.current?.tabs[tabIndex];
     if (tab?.kind === "sheet" && tab.sheetIndex !== undefined) {
@@ -5023,7 +5017,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       setCellStyle,
       applyCellEdits,
       workbookIdentity,
-      applyWorkbookOperations,
+      transformWorkbook,
       setCellStyles,
       setCellValue,
       setRangeStyle,
@@ -5187,7 +5181,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       setCellStyle,
       applyCellEdits,
       workbookIdentity,
-      applyWorkbookOperations,
+      transformWorkbook,
       setCellStyles,
       setCellValue,
       setRangeStyle,
