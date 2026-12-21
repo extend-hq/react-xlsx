@@ -1,4 +1,20 @@
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { defineConfig, type Options } from "tsup";
+
+const viewerRequire = createRequire(import.meta.url);
+const runtime = dirname(viewerRequire.resolve("@extend-ai/xlsx-office-runtime/office_charts_bg.wasm"));
+const officeModules: Record<string, string> = {
+  "@extend-ai/office-fonts": join(runtime, "chunk-EH4RCEIS.js")
+};
+if (!("@extend-ai/duke-office-charts" in viewerRequire("./package.json").devDependencies)) {
+  officeModules["@extend-ai/duke-office-charts"] = join(runtime, "browser-NA4MQWEC.js");
+  officeModules["@extend-ai/duke-office-charts/full"] = join(runtime, "full-646FFXB3.js");
+}
+
+const useOfficeModules: NonNullable<Options["esbuildOptions"]> = (options) => {
+  options.alias = { ...options.alias, ...officeModules };
+};
 
 const external = ["react", "react-dom"];
 const officeCharts = ["@extend-ai/duke-office-charts", "@extend-ai/office-fonts"];
@@ -28,7 +44,7 @@ export default defineConfig([
     noExternal: [...officeCharts, ...virtualizer, "preact", "react", "react-dom"],
     loader: { ".woff2": "dataurl" },
     esbuildOptions(options) {
-      options.alias = { ...options.alias, react: "preact/compat", "react-dom": "preact/compat" };
+      options.alias = { ...options.alias, ...officeModules, react: "preact/compat", "react-dom": "preact/compat" };
     },
     shims: true,
     skipNodeModulesBundle: true,
@@ -37,24 +53,18 @@ export default defineConfig([
   },
   {
     clean: false,
-    dts: { entry: { index: "src/index.ts" }, resolve: ["@extend-ai/agent-core"] },
-    entry: { index: "src/index.ts", agent: "src/agent/index.ts" },
+    dts: true,
+    entry: { index: "src/index.ts" },
     esbuildPlugins: [sharedCorePlugin()],
+    esbuildOptions: useOfficeModules,
     external: [...external, "@extend-ai/react-xlsx/vanilla", "@extend-ai/react-xlsx/internal"],
     format: ["esm", "cjs"],
-    noExternal: [...officeCharts, ...virtualizer, "@extend-ai/agent-core"],
+    noExternal: [...officeCharts, ...virtualizer],
     loader: { ".woff2": "dataurl" },
     shims: true,
     skipNodeModulesBundle: true,
     splitting: true,
     sourcemap: true
-  },
-  {
-    clean: false,
-    // Keep the headless declarations independent of React types.
-    entry: { agent: "src/agent/index.ts" },
-    format: ["esm", "cjs"],
-    dts: { only: true, resolve: ["@extend-ai/agent-core"] },
   },
   {
     clean: false,
@@ -65,6 +75,7 @@ export default defineConfig([
     loader: { ".woff2": "dataurl" },
     outDir: "dist",
     platform: "browser",
+    esbuildOptions: useOfficeModules,
     skipNodeModulesBundle: false,
     splitting: true,
     sourcemap: true

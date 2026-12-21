@@ -1,4 +1,5 @@
-import { copyFileSync, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
@@ -13,16 +14,29 @@ copyFileSync(new URL("../packages/react-xlsx/src/duke-sheets/generated/LICENSE",
 copyFileSync(new URL("../packages/react-xlsx/src/duke-sheets/generated/provenance.json", import.meta.url), new URL("duke-sheets-provenance.json", distDir));
 copyFileSync(wasmSource, new URL("duke_sheets_wasm_bg.wasm", distDir));
 
-copyFileSync(require.resolve("@extend-ai/office-fonts/FONT-LICENSES.txt"), new URL("Office-Font-Licenses.txt", distDir));
+const runtime = dirname(require.resolve("@extend-ai/xlsx-office-runtime/office_charts_bg.wasm"));
+copyFileSync(join(runtime, "Office-Font-Licenses.txt"), new URL("Office-Font-Licenses.txt", distDir));
 
 for (const name of ["preact"]) {
   const directory = dirname(require.resolve(`${name}/package.json`));
   copyFileSync(join(directory, "LICENSE"), new URL(`${name}-LICENSE.txt`, distDir));
 }
 
-const chartsDirectory = dirname(require.resolve("@extend-ai/duke-office-charts/package.json"));
+const localCharts = "@extend-ai/duke-office-charts" in require("./package.json").devDependencies;
+const chartsDirectory = localCharts ? dirname(require.resolve("@extend-ai/duke-office-charts/package.json")) : runtime;
 for (const name of ["LICENSE", "MAP-DATA-LICENSE", "FONT-DATA-LICENSE", "THIRD-PARTY-NOTICES.txt"]) {
-  copyFileSync(join(chartsDirectory, name), new URL(`duke-office-charts-${name}${name.endsWith(".txt") ? "" : ".txt"}`, distDir));
+  const bundled = `duke-office-charts-${name}${name.endsWith(".txt") ? "" : ".txt"}`;
+  copyFileSync(join(chartsDirectory, localCharts ? name : bundled), new URL(bundled, distDir));
 }
-copyFileSync(require.resolve("@extend-ai/duke-office-charts/office_charts_bg.wasm"), new URL("office_charts_bg.wasm", distDir));
-copyFileSync(require.resolve("@extend-ai/duke-office-charts/full/office_charts_bg.wasm"), new URL("office_charts_full_bg.wasm", distDir));
+
+const provenance = JSON.parse(readFileSync(new URL("../vendor/duke-office-charts-0.3.12.json", import.meta.url), "utf8"));
+for (const [name, digest, path] of [
+  ["office_charts_bg.wasm", provenance.coreWasmSha256, "office_charts_bg.wasm"],
+  ["office_charts_full_bg.wasm", provenance.fullWasmSha256, "full/office_charts_bg.wasm"]
+]) {
+  const source = localCharts ? require.resolve(`@extend-ai/duke-office-charts/${path}`) : join(runtime, name);
+  if (!localCharts && createHash("sha256").update(readFileSync(source)).digest("hex") !== digest) {
+    throw new Error(`Unexpected chart runtime digest for ${name}`);
+  }
+  copyFileSync(source, new URL(name, distDir));
+}

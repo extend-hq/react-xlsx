@@ -38,18 +38,7 @@
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.5.0",
     "tailwindcss": "^4.2.1",
-    "vaul": "^1.1.2",
-    "@ai-sdk/anthropic": "^4.0.119",
-    "@ai-sdk/google": "^4.0.137",
-    "@ai-sdk/openai": "^4.0.133",
-    "@anthropic-ai/sdk": "^1.19.0",
-    "@google/adk": "2.6.0",
-    "@langchain/core": "1.5.4",
-    "@langchain/openai": "1.8.8",
-    "ai": "^7.1.4",
-    "langchain": "1.6.11",
-    "clippyjs": "0.1.0",
-    "openai": "^7.71.0"
+    "vaul": "^1.1.2"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",

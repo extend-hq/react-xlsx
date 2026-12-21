@@ -18,9 +18,3 @@ declare module "utif" {
   const UTIF: UtifModule;
   export default UTIF;
 }
-
-
-declare module "virtual:clippy-idle" {
-  export const map: string;
-  export const agent: { framesize: [number, number] };
-}
