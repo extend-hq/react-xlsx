@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { before, describe, it } from "node:test";
 import initSheetsWasm, { Workbook } from "./duke-sheets/generated/duke_sheets_wasm.js";
 import { strToU8, zipSync } from "fflate";
-import { safeCalculate } from "./safe-calculate.ts";
+import { calculateOnLoad, needsCalculation, safeCalculate } from "./safe-calculate.ts";
 
 const CURRENCY_STYLE = 1;
 
@@ -107,5 +107,48 @@ describe("safeCalculate", () => {
 
     assert.equal(result.calculated, true);
     assert.equal(result.workbook.getSheet(0).getFormattedValueAt(0, 1), "$3,750");
+  });
+
+  it("does not read an exclamation mark in a text as a sheet name", () => {
+    const result = calculate(buildWorkbook({ formula: 'IF(A1&gt;0,"Over budget!","OK")' }));
+
+    assert.equal(result.skipReason, null);
+    assert.equal(result.workbook.getSheet(0).getFormattedValueAt(0, 1), "Over budget!");
+  });
+
+  it("still skips a formula that names a missing sheet", () => {
+    const result = calculate(buildWorkbook({ formula: "Missing!A1" }));
+
+    assert.equal(result.skipReason, "unresolved-sheet-refs");
+  });
+});
+
+describe("calculateOnLoad", () => {
+  const load = (bytes: Uint8Array, workbookXml = "", keepCalculated = false) => {
+    const workbook = Workbook.fromBytes(bytes);
+    const needed = needsCalculation(workbook, workbookXml);
+    const result = calculateOnLoad(workbook, { reparse: () => Workbook.fromBytes(bytes), needed, keepCalculated });
+    return { ...result, shown: result.workbook.getSheet(0).getFormattedValueAt(0, 1) };
+  };
+  const fullCalc = '<workbook><calcPr calcId="1" fullCalcOnLoad="1"/></workbook>';
+
+  it("shows the saved result when the file has one", () => {
+    const result = load(buildWorkbook({ formula: "SUM(A1:A3)", cachedValue: "1" }));
+
+    assert.equal(result.calculated, true);
+    assert.equal(result.shown, "$1");
+  });
+
+  it("calculates a file that saved no results", () => {
+    assert.equal(load(buildWorkbook({ formula: "SUM(A1:A3)" })).shown, "$3,750");
+  });
+
+  it("calculates a file that asks for it, whose saved results can be placeholders", () => {
+    assert.equal(load(buildWorkbook({ formula: "SUM(A1:A3)", cachedValue: "0" }), fullCalc).shown, "$3,750");
+    assert.equal(load(buildWorkbook({ formula: "1/0", cachedValue: "0" }), fullCalc).shown, "#DIV/0!");
+  });
+
+  it("keeps the calculated results for a pivot refresh", () => {
+    assert.equal(load(buildWorkbook({ formula: "SUM(A1:A3)", cachedValue: "1" }), "", true).shown, "$3,750");
   });
 });

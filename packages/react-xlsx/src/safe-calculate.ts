@@ -1,6 +1,7 @@
 import type { Workbook } from "./duke-sheets/generated/duke_sheets_wasm.js";
 
-const SHEET_REF_REGEX = /'((?:[^']|'')+)'!|([A-Za-z_\u0080-\uFFFF][\w.\u0080-\uFFFF]*)!/g;
+// Matches a string literal first, so a `!` inside one is not read as a sheet name.
+const SHEET_REF_REGEX = /"(?:[^"]|"")*"|'((?:[^']|'')+)'!|([A-Za-z_\u0080-\uFFFF][\w.\u0080-\uFFFF]*)!/g;
 
 type FormulaCell = { formula?: string | null; row?: number; col?: number };
 
@@ -143,6 +144,35 @@ export function safeCalculate(workbook: Workbook, options: SafeCalculateOptions 
     }
   }
   return { workbook, calculated: true, skipReason: null };
+}
+
+// Whether the saved results can't be shown: the file asks for a full calculation, or saved none.
+export function needsCalculation(workbook: Workbook, workbookXml = ""): boolean {
+  const calcPr = /<(?:\w+:)?calcPr\b[^>]*>/.exec(workbookXml)?.[0] ?? "";
+  if (/\bfullCalcOnLoad=["'](?:1|true)["']/.test(calcPr)) return true;
+  for (let sheetIdx = 0; sheetIdx < workbook.sheetCount; sheetIdx += 1) {
+    const sheet = workbook.getSheet(sheetIdx);
+    for (const { row, col } of sheet.formulaCells as { row: number; col: number }[]) {
+      if (!sheet.getCalculatedValueAt(row, col).is_empty) return false;
+    }
+  }
+  return true;
+}
+
+export type LoadCalculationOptions = {
+  reparse: () => Workbook;
+  needed: boolean;
+  keepCalculated?: boolean;
+};
+
+// Calculates to learn whether the engine can handle the workbook, then goes back to the saved
+// results unless new ones are needed. `keepCalculated` keeps them, for a pivot refresh.
+export function calculateOnLoad(workbook: Workbook, { reparse, needed, keepCalculated = false }: LoadCalculationOptions): SafeCalculateResult {
+  const result = safeCalculate(workbook, { reparse, preserveSavedValues: !needed });
+  if (!result.calculated || needed || keepCalculated) return result;
+  const saved = reparse();
+  result.workbook.free();
+  return { ...result, workbook: saved };
 }
 
 export function tryRecalculate(workbook: Workbook): { calculated: boolean; error: unknown } {

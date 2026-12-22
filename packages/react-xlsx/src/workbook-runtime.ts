@@ -10,7 +10,7 @@ import { hydrateWorkbookChartStyles, loadWorkbookChartAssets } from "./charts";
 import { buildThemePaletteFromHex } from "./colors";
 import { getColumnFontMeasurements, getUnmeasuredWorkbookFont, restoreColumnFontMeasurements, collectWorkbookFormControls, revokeWorkbookImageAssets, type WorkbookImageAssets, resolveSheetColumnWidthPixels, resolveWorksheetDefaultColumnWidthPixels, resolveWorksheetDefaultRowHeightPixels, resolveWorksheetMergeMetadata } from "./images";
 import type { WorkbookStructureAssets } from "./images";
-import { safeCalculate } from "./safe-calculate";
+import { calculateOnLoad, needsCalculation, safeCalculate } from "./safe-calculate";
 import { clipboardNumberFormat, readClipboardRawValue } from "./clipboard-cells";
 import { pivotWorkbook, readPivotTables } from "./pivots";
 import { getSheetsWasmModule } from "./wasm";
@@ -622,9 +622,17 @@ export function createWorkbookRuntime() {
       const refreshOnLoadPivots = readPivotTables(activeWorkbook).filter(pivot => pivot.refreshOnLoad && !pivot.unsupportedFeatures.length);
       let sourceCalculated = totalFormulas === 0;
       let shouldAutoCalculate = totalFormulas === 0;
-      if (totalFormulas > 0 && (totalFormulas <= FORMULA_COUNT_THRESHOLD || refreshOnLoadPivots.length > 0)) {
+      let showCalculatedErrors = false;
+      const needed = totalFormulas > 0 && needsCalculation(activeWorkbook, new TextDecoder().decode(archive["xl/workbook.xml"]));
+      const inWorker = typeof document === "undefined";
+      if (totalFormulas > 0 && (totalFormulas <= FORMULA_COUNT_THRESHOLD || refreshOnLoadPivots.length > 0 || (needed && inWorker))) {
         const snapshot = activeWorkbook.exportSnapshot();
-        const result = safeCalculate(activeWorkbook, { reparse: () => wasmModule.Workbook.fromSnapshot(snapshot) });
+        const result = calculateOnLoad(activeWorkbook, {
+          reparse: () => wasmModule.Workbook.fromSnapshot(snapshot),
+          needed,
+          keepCalculated: refreshOnLoadPivots.length > 0
+        });
+        showCalculatedErrors = needed && result.calculated;
         activeWorkbook = result.workbook;
         sourceCalculated = result.calculated;
         shouldAutoCalculate = result.calculated && totalFormulas <= FORMULA_COUNT_THRESHOLD;
@@ -662,7 +670,7 @@ export function createWorkbookRuntime() {
       }
       revokeWorkbookImageAssets(loadedImageAssets);
       loadedImageAssets = imageAssets;
-      if (recalculatedPivotFormulas) {
+      if (recalculatedPivotFormulas || showCalculatedErrors) {
         for (const sheet of imageAssets?.sheetStatesByWorkbookSheetIndex ?? []) if (sheet) sheet.cachedFormulaValues = {};
       }
       const structureAssets = imageAssets;
