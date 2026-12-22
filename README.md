@@ -63,10 +63,10 @@ pnpm test
 | React wrapper and shared viewer | [react-viewer.tsx](packages/react-xlsx/src/react-viewer.tsx), [XlsxViewer.tsx](packages/react-xlsx/src/XlsxViewer.tsx) |
 | Workbook state, edits and export | [controller.tsx](packages/react-xlsx/src/controller.tsx) |
 | Parsing and worker loading | [wasm.ts](packages/react-xlsx/src/wasm.ts), [xlsx-worker.ts](packages/react-xlsx/src/xlsx-worker.ts) |
-| Charts and picture rendering | [shared-chart.tsx](packages/react-xlsx/src/shared-chart.tsx), [picture-paint.ts](packages/react-xlsx/src/picture-paint.ts), [Rust adapter](rust/office-art-wasm) |
+| Charts and picture rendering | [shared-chart.tsx](packages/react-xlsx/src/shared-chart.tsx), [picture-paint.ts](packages/react-xlsx/src/picture-paint.ts), [artwork loader](packages/react-xlsx/src/office-art/loader.ts) |
 | Manual QA and releases | [apps/playground](apps/playground), [publish workflow](.github/workflows/publish.yml) |
 
-Normal package builds verify the committed Office Art runtime. After adapter/dependency changes, run `pnpm build:office-art` with Rust, `wasm32-unknown-unknown` and `wasm-pack`; commit regenerated assets and provenance. Shared rendering fixes belong in Rust Office.
+Package builds verify that the committed artwork runtime matches the pinned [`@extend-ai/office-art`](https://www.npmjs.com/package/@extend-ai/office-art) package. After changing that pin, run `pnpm build:office-art` and commit the regenerated files; no Rust toolchain is needed. Shared rendering fixes belong in Office Kit.
 
 ## Visual comparisons
 

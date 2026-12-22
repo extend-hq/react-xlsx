@@ -3380,7 +3380,7 @@ async function renderWorkbookPictures(assets: WorkbookImageAssets, theme: ThemeS
   const resolveColor = (xml: string) => {
     const document = parseXml(`<root xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">${xml}</root>`);
     const color = document && Array.from(document.getElementsByTagName("*")).find((element) => ["srgbClr", "schemeClr", "scrgbClr", "sysClr"].includes(element.localName));
-    return JSON.stringify(resolveColorValue(color || null, theme));
+    return resolveColorValue(color || null, theme);
   };
   for (const image of images) {
     const picture = pictureSources.get(image);
@@ -3403,7 +3403,7 @@ async function renderWorkbookPictures(assets: WorkbookImageAssets, theme: ThemeS
     } else if (image.mimeType === "image/tiff" || image.mimeType === "image/x-tiff") {
       image.src = source;
     }
-    const rendered = renderer.renderPicture(serializePicture(picture.node), source, picture.width, picture.height, resolveColor);
+    const rendered = renderer.renderPicture(serializePicture(picture.node), source, picture.width, picture.height, { resolveColor });
     if (rendered) {
       image.src = createImageSource(strToU8(rendered.svg), "image/svg+xml", assets.objectUrls);
       const bounds = rendered.paintBounds;

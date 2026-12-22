@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.26.2
+
+- Use the published `@extend-ai/office-art` 0.3.0 and `@extend-ai/office-charts` 0.4.0 runtimes and Office Fonts 0.2.1.
+
 ## 0.26.1
 
 - Fix a crash in Edge on macOS that closed the tab when a workbook was opened with the worker enabled. Fallback fonts now load from bytes instead of `data:` URLs.
