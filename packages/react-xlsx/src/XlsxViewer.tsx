@@ -15641,7 +15641,7 @@ function XlsxGrid({
     const defaultNode = (
       <img
         alt={image.description ?? image.name ?? ""}
-        data-xlsx-picture-renderer={image.pictureRenderStatus ? "duke-office-art" : undefined}
+        data-xlsx-picture-renderer={image.pictureRenderStatus ? "office-art" : undefined}
         data-xlsx-picture-status={image.pictureRenderStatus}
         draggable={false}
         src={image.src}

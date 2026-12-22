@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.27.0
+
+- Add `getContextMenuActions` to add your own commands to the context menu.
+- Add `copyVisibleCellsOnly` to leave hidden rows and columns out of copied cells. The default still includes them, as Excel does.
+- Add `getCellPreview` to show temporary cell text without changing the workbook.
+- Add `applyCellEdits`, `transformWorkbook`, `revealRange` and `subscribeToRevision` to the controller, for edits made by code. Each batch is one undo step.
+- Speed up worksheet editing, navigation and scrolling.
+- Keep worksheets scrollable when frozen panes fill the viewport, and keep cells visible when scrolling small viewports.
+- Use the published `@extend-ai/office-art` 0.3.0 and `@extend-ai/office-charts` 0.4.0 runtimes and Office Fonts 0.2.1.
+
 ## 0.26.1
 
 - Fix a crash in Edge on macOS that closed the tab when a workbook was opened with the worker enabled. Fallback fonts now load from bytes instead of `data:` URLs.

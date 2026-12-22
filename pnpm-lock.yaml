@@ -154,9 +154,15 @@ importers:
         specifier: '>=18'
         version: 19.2.4(react@19.2.4)
     devDependencies:
-      '@extend-ai/xlsx-office-runtime':
-        specifier: npm:@extend-ai/react-xlsx@0.26.1
-        version: '@extend-ai/react-xlsx@0.26.1(react-dom@19.2.4(react@19.2.4))(react@19.2.4)'
+      '@extend-ai/office-art':
+        specifier: 0.3.0
+        version: 0.3.0
+      '@extend-ai/office-charts':
+        specifier: 0.4.0
+        version: 0.4.0
+      '@extend-ai/office-fonts':
+        specifier: 0.2.1
+        version: 0.2.1
       '@tanstack/react-virtual':
         specifier: ^3.13.23
         version: 3.13.23(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
@@ -679,16 +685,15 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@extend-ai/react-xlsx@0.26.1':
-    resolution: {integrity: sha512-FNhZvx2V6923/4SYQgCQ4vNqqMahFIRvrNZlDHcCalpSeuDgikpXB2GHMOm5iQr5ugfYUwzJrNKsPJs3rNydLg==}
-    peerDependencies:
-      react: '>=18'
-      react-dom: '>=18'
-    peerDependenciesMeta:
-      react:
-        optional: true
-      react-dom:
-        optional: true
+  '@extend-ai/office-art@0.3.0':
+    resolution: {integrity: sha512-+NGe/zKjeknAowszDME4xdBVKQpuRhs4IsYMIDtgA5XKmpEyWCoGBntcV94OLU2nmm35VR5ngGNcRkCdVZDdcg==}
+    engines: {node: '>=20'}
+
+  '@extend-ai/office-charts@0.4.0':
+    resolution: {integrity: sha512-eT9QL3af2SjZfi9NxRrrFjMhPQegSuDisYSq7379aGPd21ZJG3NE//gIUvTpZwFEiObzKJrXekc/BE4YhoGqOg==}
+
+  '@extend-ai/office-fonts@0.2.1':
+    resolution: {integrity: sha512-elfrR+59C1dk6Yue5HtPO2hR9TDFp4DMr6SauC521tUR4Zb8hDtKBUSx5UFOxAEYtzZXo9lxzLpIJ6cyV05PAg==}
 
   '@floating-ui/core@1.7.5':
     resolution: {integrity: sha512-1Ih4WTWyw0+lKyFMcBHGbb5U5FtuHJuujoyyr5zTaWS5EYMeT6Jb2AuDeftsCsEuchO+mM2ij5+q9crhydzLhQ==}
@@ -4120,13 +4125,11 @@ snapshots:
   '@esbuild/win32-x64@0.27.5':
     optional: true
 
-  '@extend-ai/react-xlsx@0.26.1(react-dom@19.2.4(react@19.2.4))(react@19.2.4)':
-    dependencies:
-      csstype: 3.2.3
-      fflate: 0.8.3
-    optionalDependencies:
-      react: 19.2.4
-      react-dom: 19.2.4(react@19.2.4)
+  '@extend-ai/office-art@0.3.0': {}
+
+  '@extend-ai/office-charts@0.4.0': {}
+
+  '@extend-ai/office-fonts@0.2.1': {}
 
   '@floating-ui/core@1.7.5':
     dependencies:
