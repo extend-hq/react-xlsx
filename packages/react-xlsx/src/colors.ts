@@ -219,8 +219,10 @@ export function resolveWorkbookFillStyle(
         };
       }
 
-      const degree = typeof fill.degree === "number" ? fill.degree : Number(fill.degree ?? 0);
-      const cssAngle = Number.isFinite(degree) ? 90 - degree : 90;
+      // Cell styles carry the angle as `angle`; conditional format styles read from the file use `degree`.
+      const degree = Number(fill.degree ?? fill.angle ?? 0);
+      // Excel's 0 degrees runs left to right and turns clockwise. CSS also turns clockwise, but 0deg runs upwards.
+      const cssAngle = Number.isFinite(degree) ? 90 + degree : 90;
       return {
         backgroundColor: stops[stops.length - 1]?.color ?? null,
         backgroundImage: `linear-gradient(${cssAngle}deg, ${stops.map((stop) => `${stop.color} ${Math.max(0, Math.min(100, stop.position * 100))}%`).join(", ")})`
