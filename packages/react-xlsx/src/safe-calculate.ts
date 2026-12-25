@@ -146,30 +146,42 @@ export function safeCalculate(workbook: Workbook, options: SafeCalculateOptions 
   return { workbook, calculated: true, skipReason: null };
 }
 
-// Whether the saved results can't be shown: the file asks for a full calculation, or saved none.
-export function needsCalculation(workbook: Workbook, workbookXml = ""): boolean {
+const STRING_LITERAL_REGEX = /"(?:[^"]|"")*"/g;
+// Their results depend on when the file is opened, so Excel calculates them on opening too.
+const OPEN_TIME_FUNCTION_REGEX = /\b(?:TODAY|NOW|RAND|RANDBETWEEN|RANDARRAY)\s*\(/i;
+
+// "none": the file saved no results, or asks for a full calculation, so what it saved can be placeholders.
+// "partial": some formulas have no saved result, or one that is out of date by now.
+export type SavedResults = "complete" | "partial" | "none";
+
+export function readSavedResults(workbook: Workbook, workbookXml = ""): SavedResults {
   const calcPr = /<(?:\w+:)?calcPr\b[^>]*>/.exec(workbookXml)?.[0] ?? "";
-  if (/\bfullCalcOnLoad=["'](?:1|true)["']/.test(calcPr)) return true;
+  if (/\bfullCalcOnLoad=["'](?:1|true)["']/.test(calcPr)) return "none";
+  let anySaved = false;
+  let anyMissing = false;
   for (let sheetIdx = 0; sheetIdx < workbook.sheetCount; sheetIdx += 1) {
     const sheet = workbook.getSheet(sheetIdx);
-    for (const { row, col } of sheet.formulaCells as { row: number; col: number }[]) {
-      if (!sheet.getCalculatedValueAt(row, col).is_empty) return false;
+    for (const { formula, row, col } of sheet.formulaCells as { formula: string; row: number; col: number }[]) {
+      const saved = !sheet.getCalculatedValueAt(row, col).is_empty;
+      anySaved ||= saved;
+      anyMissing ||= !saved || OPEN_TIME_FUNCTION_REGEX.test(formula.replace(STRING_LITERAL_REGEX, ""));
     }
   }
-  return true;
+  if (!anySaved) return "none";
+  return anyMissing ? "partial" : "complete";
 }
 
 export type LoadCalculationOptions = {
   reparse: () => Workbook;
-  needed: boolean;
+  savedResults: SavedResults;
   keepCalculated?: boolean;
 };
 
 // Calculates to learn whether the engine can handle the workbook, then goes back to the saved
-// results unless new ones are needed. `keepCalculated` keeps them, for a pivot refresh.
-export function calculateOnLoad(workbook: Workbook, { reparse, needed, keepCalculated = false }: LoadCalculationOptions): SafeCalculateResult {
-  const result = safeCalculate(workbook, { reparse, preserveSavedValues: !needed });
-  if (!result.calculated || needed || keepCalculated) return result;
+// results if the file has them all. `keepCalculated` keeps the new ones, for a pivot refresh.
+export function calculateOnLoad(workbook: Workbook, { reparse, savedResults, keepCalculated = false }: LoadCalculationOptions): SafeCalculateResult {
+  const result = safeCalculate(workbook, { reparse, preserveSavedValues: savedResults !== "none" });
+  if (!result.calculated || savedResults !== "complete" || keepCalculated) return result;
   const saved = reparse();
   result.workbook.free();
   return { ...result, workbook: saved };

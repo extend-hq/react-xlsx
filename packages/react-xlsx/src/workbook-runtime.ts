@@ -10,7 +10,7 @@ import { hydrateWorkbookChartStyles, loadWorkbookChartAssets } from "./charts";
 import { buildThemePaletteFromHex } from "./colors";
 import { getColumnFontMeasurements, getUnmeasuredWorkbookFont, restoreColumnFontMeasurements, collectWorkbookFormControls, revokeWorkbookImageAssets, type WorkbookImageAssets, resolveSheetColumnWidthPixels, resolveWorksheetDefaultColumnWidthPixels, resolveWorksheetDefaultRowHeightPixels, resolveWorksheetMergeMetadata } from "./images";
 import type { WorkbookStructureAssets } from "./images";
-import { calculateOnLoad, needsCalculation, safeCalculate } from "./safe-calculate";
+import { calculateOnLoad, readSavedResults, safeCalculate } from "./safe-calculate";
 import { clipboardNumberFormat, readClipboardRawValue } from "./clipboard-cells";
 import { pivotWorkbook, readPivotTables } from "./pivots";
 import { getSheetsWasmModule } from "./wasm";
@@ -623,16 +623,15 @@ export function createWorkbookRuntime() {
       let sourceCalculated = totalFormulas === 0;
       let shouldAutoCalculate = totalFormulas === 0;
       let showCalculatedErrors = false;
-      const needed = totalFormulas > 0 && needsCalculation(activeWorkbook, new TextDecoder().decode(archive["xl/workbook.xml"]));
-      const inWorker = typeof document === "undefined";
-      if (totalFormulas > 0 && (totalFormulas <= FORMULA_COUNT_THRESHOLD || refreshOnLoadPivots.length > 0 || (needed && inWorker))) {
+      if (totalFormulas > 0 && (totalFormulas <= FORMULA_COUNT_THRESHOLD || refreshOnLoadPivots.length > 0)) {
+        const savedResults = readSavedResults(activeWorkbook, new TextDecoder().decode(archive["xl/workbook.xml"]));
         const snapshot = activeWorkbook.exportSnapshot();
         const result = calculateOnLoad(activeWorkbook, {
           reparse: () => wasmModule.Workbook.fromSnapshot(snapshot),
-          needed,
+          savedResults,
           keepCalculated: refreshOnLoadPivots.length > 0
         });
-        showCalculatedErrors = needed && result.calculated;
+        showCalculatedErrors = savedResults === "none" && result.calculated;
         activeWorkbook = result.workbook;
         sourceCalculated = result.calculated;
         shouldAutoCalculate = result.calculated && totalFormulas <= FORMULA_COUNT_THRESHOLD;
