@@ -28,6 +28,7 @@ import { createMergedRangeLookup } from "./merged-range-lookup";
 import { getCellGeneralAlignment, type CellGeneralAlignment } from "./cell-alignment";
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from "./range-reference";
 import { resolveWorkbookColor, resolveWorkbookFillStyle } from "./colors";
+import { buildConditionalIcon } from "./conditional-icons";
 import { useXlsxViewerController, XlsxFileSizeLimitExceededError } from "./controller";
 import type { ValueEdit } from "./value-edit";
 import { HiddenRangeMarker, hiddenRangeEnds } from "./hidden-range-marker";
@@ -6187,81 +6188,6 @@ function resolveConditionalCellStyleForCell(
   }
 
   return resolved;
-}
-
-function buildConditionalIcon(iconSet: string, iconId: number): NonNullable<CellRenderData["conditionalIcon"]> | null {
-  switch (iconSet) {
-    case "NoIcons":
-      return null;
-    case "4TrafficLights": {
-      const definitions = [
-        { backgroundColor: "#111827", borderColor: "#6b7280" },
-        { backgroundColor: "#22c55e", borderColor: "#166534" },
-        { backgroundColor: "#ef4444", borderColor: "#991b1b" },
-        { backgroundColor: "#facc15", borderColor: "#a16207" }
-      ];
-      return definitions[iconId] ?? definitions[definitions.length - 1] ?? null;
-    }
-    case "3TrafficLights1":
-    case "3TrafficLights2": {
-      const definitions = [
-        { backgroundColor: "#22c55e", borderColor: iconSet === "3TrafficLights2" ? "#111827" : "#166534" },
-        { backgroundColor: "#facc15", borderColor: iconSet === "3TrafficLights2" ? "#111827" : "#a16207" },
-        { backgroundColor: "#ef4444", borderColor: iconSet === "3TrafficLights2" ? "#111827" : "#991b1b" }
-      ];
-      return definitions[iconId] ?? definitions[definitions.length - 1] ?? null;
-    }
-    case "4RedToBlack": {
-      const definitions = [
-        { backgroundColor: "#ef4444", borderColor: "#991b1b" },
-        { backgroundColor: "#fca5a5", borderColor: "#b91c1c" },
-        { backgroundColor: "#9ca3af", borderColor: "#4b5563" },
-        { backgroundColor: "#111827", borderColor: "#6b7280" }
-      ];
-      return definitions[iconId] ?? definitions[definitions.length - 1] ?? null;
-    }
-    case "3Symbols":
-      return [
-        { backgroundColor: "#22c55e", color: "#ffffff", glyph: "✓" },
-        { backgroundColor: "#facc15", color: "#111827", glyph: "!" },
-        { backgroundColor: "#ef4444", color: "#ffffff", glyph: "×" }
-      ][iconId] ?? null;
-    case "3Symbols2":
-      return [
-        { color: "#16a34a", glyph: "✓" },
-        { color: "#ca8a04", glyph: "!" },
-        { color: "#dc2626", glyph: "×" }
-      ][iconId] ?? null;
-    case "3Signs":
-      return [
-        { backgroundColor: "#22c55e", borderColor: "#166534" },
-        { backgroundColor: "#facc15", borderColor: "#a16207", glyph: "▲", color: "#111827" },
-        { backgroundColor: "#ef4444", borderColor: "#991b1b", glyph: "◆", color: "#ffffff" }
-      ][iconId] ?? null;
-    default:
-      if (iconSet.includes("Arrows")) {
-        const arrowColors = iconSet.includes("Gray")
-          ? ["#9ca3af", "#9ca3af", "#9ca3af", "#9ca3af", "#9ca3af"]
-          : ["#16a34a", "#ca8a04", "#ca8a04", "#ca8a04", "#dc2626"];
-        const arrowRotations = iconSet.startsWith("3")
-          ? [-90, 0, 90]
-          : iconSet.startsWith("4")
-            ? [-90, -35, 35, 90]
-            : [-90, -35, 0, 35, 90];
-        const resolvedIndex = Math.min(iconId, arrowColors.length - 1, arrowRotations.length - 1);
-        return {
-          borderColor: iconSet.includes("Gray") ? "#6b7280" : darkenColor(arrowColors[resolvedIndex] ?? "#16a34a", 0.34),
-          color: arrowColors[resolvedIndex],
-          rotationDeg: arrowRotations[resolvedIndex] ?? 0,
-          shape: "arrow"
-        };
-      }
-
-      return {
-        backgroundColor: "#111827",
-        borderColor: "#6b7280"
-      };
-  }
 }
 
 function renderConditionalIcon(icon: NonNullable<CellRenderData["conditionalIcon"]>, scale = 1) {
