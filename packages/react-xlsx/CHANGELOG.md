@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.27.1
+
+- Prefer saved formula results when opening a workbook. The viewer still uses recalculated values for missing results, time-dependent or random formulas, and workbooks that request a full recalculation or pivot refresh.
+- Ignore exclamation marks in quoted text when checking formulas for missing sheets.
+- Draw linear cell gradients in the same direction as Excel.
+- Match Excel's icon order and arrow directions in conditional formatting. Check marks, crosses and diamonds now stay visible on white cells.
+
 ## 0.27.0
 
 - Add `getContextMenuActions` to add your own commands to the context menu.
