@@ -1,6 +1,7 @@
 import { formatMessage, mergeMessages, type XlsxViewerMessages } from "./messages";
 import { XlsxMessagesContext, useXlsxMessages } from "./messages-context";
 import { coerceUserEnteredValue, getCellEditingValue, getUserEnteredFormula, isTextCell } from "./cell-input";
+import { applyNumberFormatColor } from "./number-format-color";
 import { localizeCellNumber, localizeRows } from "./number-locale";
 import { readWorksheetAutofitCells, readWorksheetAutoHeightCells, type AutofitAxis } from "./worksheet-autofit";
 import { clipboardNumberFormat, readClipboardRawValue, workerRowRawValue } from "./clipboard-cells";
@@ -10525,6 +10526,11 @@ function XlsxGrid({
       : null;
     const chartHighlight = resolveCellChartHighlight({ row, col }, activeSheetChartHighlights);
     const valueInfo = batchCoversRow || !worksheet ? batchedCell : getCellValueInfo(worksheet, row, col);
+    const previewText = getCellPreview?.({ row, col }, activeSheet?.name ?? "");
+    // A preview is not the value that the number format colours.
+    const coloredStyle = previewText !== undefined ? finalResolvedStyle : applyNumberFormatColor(
+      finalResolvedStyle, conditionalCellStyle, resolvedMergedStyle?.numberFormat, valueInfo
+    );
     const nextData: CellRenderData = {
       canvas: undefined,
       chartHighlight,
@@ -10564,7 +10570,7 @@ function XlsxGrid({
       pivotControlInset: pivotControlInsets.get(cacheKey),
       rowSpan: merge?.rowSpan,
       sparkline: sparkline && sparklineValues ? { config: sparkline, values: sparklineValues } : null,
-      style: scaleCssProperties(buildCellStyle(finalResolvedStyle, palette, activeSheet?.themePalette, {
+      style: scaleCssProperties(buildCellStyle(coloredStyle, palette, activeSheet?.themePalette, {
         generalAlignment: valueInfo?.generalAlignment,
         showGridLines: activeSheet?.showGridLines
       }), zoomFactor),
@@ -10592,7 +10598,6 @@ function XlsxGrid({
       nextData.value, nextData.style, activeSheet?.themePalette, zoomFactor
     );
 
-    const previewText = getCellPreview?.({ row, col }, activeSheet?.name ?? "");
     if (previewText !== undefined) {
       nextData.value = previewText;
       nextData.richText = undefined;
@@ -18967,7 +18972,9 @@ export function useXlsxViewerThumbnails(
             shrinkToFit: alignment?.shrinkToFit === true,
             rowSpan: merge?.rowSpan,
             sparkline: sparkline && sparklineValues ? { config: sparkline, values: sparklineValues } : null,
-            style: buildCellStyle(finalResolvedStyle, palette, sheet.themePalette, {
+            style: buildCellStyle(applyNumberFormatColor(
+              finalResolvedStyle, conditionalCellStyle, mergedStyle?.numberFormat, valueInfo
+            ), palette, sheet.themePalette, {
               generalAlignment: valueInfo?.generalAlignment,
               showGridLines
             }),
