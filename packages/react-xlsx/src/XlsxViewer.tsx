@@ -3,7 +3,7 @@ import { XlsxMessagesContext, useXlsxMessages } from "./messages-context";
 import { coerceUserEnteredValue, getCellEditingValue, getUserEnteredFormula, isTextCell } from "./cell-input";
 import { localizeCellNumber, localizeRows } from "./number-locale";
 import { readWorksheetAutofitCells, readWorksheetAutoHeightCells, type AutofitAxis } from "./worksheet-autofit";
-import { readClipboardRawValue, workerRowRawValue } from "./clipboard-cells";
+import { clipboardNumberFormat, readClipboardRawValue, workerRowRawValue } from "./clipboard-cells";
 import { displayedCellText, savedResultRaw } from "./displayed-cells";
 import * as React from "react";
 import { createPortal } from "react-dom";
@@ -14,7 +14,7 @@ import {
   useVirtualizer
 } from "@tanstack/react-virtual";
 import { resolveBuiltinTableStyle } from "./builtin-table-styles";
-import { resolveCellTextClipOverscan } from "./cell-text-clip";
+import { fitNumericCellText, resolveCellTextClipOverscan } from "./cell-text-clip";
 import { coversRows, growScrollDisplayLimit, minimumVisibleExtent, resolveCanvasScrollAxis, viewportRowWindows, type RowWindow } from "./scroll-display-limit";
 import { resolveFrozenAxisLayout } from "./frozen-axis-layout";
 import { expandHighlightedRange, getHighlightAxisExtent, getHighlightScrollOffset } from "./range-highlight";
@@ -25,7 +25,7 @@ import { SelectionPopover } from "./selection-popover";
 import { useCellEditorSession } from "./cell-editor-session";
 import { getFormulaReferences, type FormulaReference } from "./formula-references";
 import { createMergedRangeLookup } from "./merged-range-lookup";
-import { getCellGeneralAlignment, type CellGeneralAlignment } from "./cell-alignment";
+import { getCellValueInfo, type CellGeneralAlignment } from "./cell-alignment";
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from "./range-reference";
 import { resolveWorkbookColor, resolveWorkbookFillStyle } from "./colors";
 import { buildConditionalIcon } from "./conditional-icons";
@@ -3819,7 +3819,8 @@ function measureWrappedTextHeight(value: string, style: React.CSSProperties, wid
 }
 
 function canCellTextOverflow(data: CellRenderData) {
-  if (!data.value || data.isMergedSecondary || data.shrinkToFit || data.textRotationDeg || data.conditionalIcon || data.style.whiteSpace === "pre-wrap") {
+  if (data.numericValue != null || !data.value || data.isMergedSecondary || data.shrinkToFit
+    || data.textRotationDeg || data.conditionalIcon || data.style.whiteSpace === "pre-wrap") {
     return false;
   }
 
@@ -5383,6 +5384,9 @@ function resolveSelectionColors({
 }
 
 type CellRenderData = {
+  numericValue?: number | null;
+  generalFormat?: boolean;
+  fittedText?: string;
   richText?: StyledCellRun[];
   usesGeneralAlignment?: boolean;
   canvas?: CanvasCellStyleCache;
@@ -5471,11 +5475,40 @@ function renderRichCellText(cell: CellRenderData): React.ReactNode {
     fontFamily: run.style.fontFamily, fontSize: resolveCanvasFontSizePx(run.style, 14) * scale, fontWeight: run.style.fontWeight,
     fontStyle: run.style.fontStyle, color: run.style.color, textDecoration: run.style.textDecoration,
     verticalAlign: run.style.verticalAlign === "super" || run.style.verticalAlign === "sub" ? run.style.verticalAlign : undefined
-  }}>{run.text}</span>) : cell.value;
+  }}>{run.text}</span>) : cell.fittedText ?? cell.value;
 }
 
 function measureCellTextWidth(cell: CellRenderData) {
   return cell.richText ? cell.richText.reduce((sum, run) => sum + measureTextWidth(run.text, run.style), 0) : measureTextWidth(cell.value, cell.style);
+}
+
+function fitCellText(cell: CellRenderData, width: number, zoomFactor: number, locale: string) {
+  let style = cell.style;
+  if (cell.shrinkToFit && style.whiteSpace !== "pre-wrap" && width > 0) {
+    const textWidth = measureCellTextWidth(cell);
+    if (textWidth <= width) return;
+
+    const baseSize = resolveCanvasFontSizePx(style, 12 * zoomFactor);
+    let lower = Math.min(baseSize, Math.max(6 * zoomFactor, baseSize * 0.4));
+    let upper = baseSize;
+    while (upper - lower > 0.25) {
+      const fontSize = (lower + upper) / 2;
+      const candidateWidth = cell.richText
+        ? textWidth * (fontSize / baseSize)
+        : measureTextWidth(cell.value, { ...style, font: undefined, fontSize });
+      if (candidateWidth <= width) lower = fontSize;
+      else upper = fontSize;
+    }
+    cell.shrinkToFitFontSizePx = lower;
+    if (cell.numericValue != null) style = { ...style, font: undefined, fontSize: lower };
+  }
+
+  if (cell.numericValue != null && !cell.textRotationDeg) {
+    cell.fittedText = fitNumericCellText(
+      cell.value, width, text => measureTextWidth(text, style),
+      cell.generalFormat ? cell.numericValue : undefined, locale
+    );
+  }
 }
 
 const DOM_AUTOFIT_TEXT_PROPERTIES = {
@@ -10491,6 +10524,7 @@ function XlsxGrid({
       ? getCellBooleanValue(worksheet, row, col)
       : null;
     const chartHighlight = resolveCellChartHighlight({ row, col }, activeSheetChartHighlights);
+    const valueInfo = batchCoversRow || !worksheet ? batchedCell : getCellValueInfo(worksheet, row, col);
     const nextData: CellRenderData = {
       canvas: undefined,
       chartHighlight,
@@ -10531,9 +10565,7 @@ function XlsxGrid({
       rowSpan: merge?.rowSpan,
       sparkline: sparkline && sparklineValues ? { config: sparkline, values: sparklineValues } : null,
       style: scaleCssProperties(buildCellStyle(finalResolvedStyle, palette, activeSheet?.themePalette, {
-        generalAlignment: batchCoversRow || !worksheet
-          ? batchedCell?.generalAlignment
-          : getCellGeneralAlignment(worksheet, row, col),
+        generalAlignment: valueInfo?.generalAlignment,
         showGridLines: activeSheet?.showGridLines
       }), zoomFactor),
       usesGeneralAlignment: !alignment?.horizontal || alignment.horizontal === "general",
@@ -10564,6 +10596,9 @@ function XlsxGrid({
     if (previewText !== undefined) {
       nextData.value = previewText;
       nextData.richText = undefined;
+    } else if (valueInfo?.numericValue != null) {
+      nextData.numericValue = valueInfo.numericValue;
+      nextData.generalFormat = nextData.value === readDisplayValue() && !clipboardNumberFormat(finalResolvedStyle);
     }
     if (getCellStyle) {
       const styleOverrides = getCellStyle({
@@ -10660,7 +10695,7 @@ function XlsxGrid({
       }
     }
 
-    if (nextData.shrinkToFit && nextData.value.length > 0 && nextData.style.whiteSpace !== "pre-wrap") {
+    if (nextData.value && (nextData.shrinkToFit || nextData.numericValue != null)) {
       const startColIndex = colIndexByActual.get(col);
       if (startColIndex !== undefined) {
         const cellColSpan = Math.max(1, nextData.colSpan ?? 1);
@@ -10668,43 +10703,13 @@ function XlsxGrid({
         while (endColIndex + 1 < visibleCols.length && visibleCols[endColIndex + 1]! < col + cellColSpan) {
           endColIndex += 1;
         }
-        const horizontalPadding = getHorizontalPadding(nextData.style.padding);
+        const { left, right } = nextData.canvas.padding;
         const trailingInset = (nextData.conditionalIcon ? 18 * zoomFactor : 0) + (nextData.isTableHeader ? 16 * zoomFactor : 0) + (nextData.pivotControlInset ?? 0) * zoomFactor;
         const availableWidth = Math.max(
           displayEffectiveColWidths[startColIndex] ?? displayDefaultColWidth,
           sumPrefixRange(colPrefixSums, startColIndex, endColIndex)
         );
-        const availableTextWidth = Math.max(0, availableWidth - horizontalPadding - trailingInset);
-        if (availableTextWidth > 0) {
-          const textWidth = measureCellTextWidth(nextData);
-          if (textWidth > availableTextWidth) {
-            const baseFontSizePx = resolveCanvasFontSizePx(nextData.style, 12 * zoomFactor);
-            const minimumFontSizePx = Math.max(6 * zoomFactor, baseFontSizePx * 0.4);
-            let lowerBound = minimumFontSizePx;
-            let upperBound = baseFontSizePx;
-            let bestFontSizePx = minimumFontSizePx;
-
-            while (upperBound - lowerBound > 0.25) {
-              const candidateFontSizePx = (lowerBound + upperBound) / 2;
-              const candidateStyle = {
-                ...nextData.style,
-                font: undefined,
-                fontSize: candidateFontSizePx
-              } as React.CSSProperties;
-              const candidateWidth = nextData.richText
-                ? textWidth * (candidateFontSizePx / baseFontSizePx)
-                : measureTextWidth(nextData.value, candidateStyle);
-              if (candidateWidth <= availableTextWidth) {
-                bestFontSizePx = candidateFontSizePx;
-                lowerBound = candidateFontSizePx;
-              } else {
-                upperBound = candidateFontSizePx;
-              }
-            }
-
-            nextData.shrinkToFitFontSizePx = Math.min(baseFontSizePx, bestFontSizePx);
-          }
-        }
+        fitCellText(nextData, Math.max(0, availableWidth - left - right - trailingInset), zoomFactor, locale);
       }
     }
 
@@ -13820,7 +13825,7 @@ function XlsxGrid({
             drawCellBorder("left", localRect, leftBorder);
           }
 
-          const rawText = cellData.value ?? "";
+          const rawText = cellData.fittedText ?? cellData.value;
           const shouldDrawCanvasContent = (
             cellData.checkboxState != null
             || cellData.sparkline
@@ -18942,6 +18947,8 @@ export function useXlsxViewerThumbnails(
               ? getCellBooleanValue(worksheet, row, col)
               : getBatchedCellBooleanValue(batchedCell)
             : null;
+          const valueInfo = worksheet ? getCellValueInfo(worksheet, row, col) : batchedCell;
+          const formatted = worksheet ? getCellDisplayValue(worksheet, row, col, sheet, locale) : batchedCell?.value ?? "";
           const nextData: CellRenderData = {
             canvas: undefined,
             checkboxState,
@@ -18956,10 +18963,12 @@ export function useXlsxViewerThumbnails(
               ? resolveConditionalIconForCell(row, col, worksheet, sheet, conditionalFormatMetricsCache)
               : null,
             isMergedSecondary: false,
+            numericValue: valueInfo?.numericValue,
+            shrinkToFit: alignment?.shrinkToFit === true,
             rowSpan: merge?.rowSpan,
             sparkline: sparkline && sparklineValues ? { config: sparkline, values: sparklineValues } : null,
             style: buildCellStyle(finalResolvedStyle, palette, sheet.themePalette, {
-              generalAlignment: worksheet ? getCellGeneralAlignment(worksheet, row, col) : batchedCell?.generalAlignment,
+              generalAlignment: valueInfo?.generalAlignment,
               showGridLines
             }),
             textRotationDeg: resolveSpreadsheetTextRotation(alignment?.rotation ?? alignment?.textRotation),
@@ -18969,7 +18978,7 @@ export function useXlsxViewerThumbnails(
                 ? ""
                 : resolveDisplayedCellText(
                     formatDisplayedCell,
-                    worksheet ? getCellDisplayValue(worksheet, row, col, sheet, locale) : batchedCell?.value ?? "",
+                    formatted,
                     row,
                     col,
                     finalResolvedStyle,
@@ -18979,6 +18988,9 @@ export function useXlsxViewerThumbnails(
                   )
           };
 
+          if (nextData.numericValue != null) {
+            nextData.generalFormat = nextData.value === formatted && !clipboardNumberFormat(finalResolvedStyle);
+          }
           nextData.richText = resolveRichCellRuns(
             worksheet ? worksheet.getRichTextAt(row, col) : batchedCell?.richText,
             nextData.value, nextData.style, sheet.themePalette, 1
@@ -19078,11 +19090,10 @@ export function useXlsxViewerThumbnails(
               strokeCanvasBorderSide(context, "left", rect, canvasCellStyle.leftBorder);
             }
 
-            const rawText = cellData.value ?? "";
             const shouldDrawThumbnailContent = (
               cellData.checkboxState != null
               || cellData.sparkline
-              || rawText.length > 0
+              || cellData.value.length > 0
               || cellData.conditionalIcon
             );
             if (!shouldDrawThumbnailContent) {
@@ -19147,7 +19158,7 @@ export function useXlsxViewerThumbnails(
                 });
                 context.stroke();
               }
-            } else if (rawText.length > 0) {
+            } else if (cellData.value.length > 0) {
               const align = canvasCellStyle.textAlign;
               context.textAlign = align;
               const leadingInset = cellData.conditionalIcon ? 18 : 0;
@@ -19158,6 +19169,13 @@ export function useXlsxViewerThumbnails(
                 : align === "center"
                   ? textLeft + maxTextWidth / 2
                   : textLeft;
+              if (cellData.numericValue != null) {
+                fitCellText(cellData, maxTextWidth, 1, locale);
+                if (cellData.shrinkToFitFontSizePx) {
+                  context.font = resolveCanvasFontWithPxSize(cellData.style, cellData.shrinkToFitFontSizePx);
+                }
+              }
+              const rawText = cellData.fittedText ?? cellData.value;
               const singleLineHeight = resolveCanvasLineHeight(cellData.style, 12);
 
               if (cellData.richText) {
