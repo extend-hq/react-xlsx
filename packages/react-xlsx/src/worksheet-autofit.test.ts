@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { initSync, Workbook, type JsRow, type JsRowsOptions } from "./duke-sheets/generated/duke_sheets_wasm.js";
+import { getCellValueInfo } from "./cell-alignment.ts";
 import { localizeRows } from "./number-locale.ts";
 import { readWorksheetAutofitCells, readWorksheetAutoHeightCells } from "./worksheet-autofit.ts";
 
@@ -131,6 +132,29 @@ test("preserves general alignment and numeric operands with intentionally blank 
       [2, "center"],
       [3, "left"]
     ]);
+  } finally {
+    sheet.free();
+    workbook.free();
+  }
+});
+
+test("live and batched cells identify numeric results independently of alignment and displayed text", () => {
+  const workbook = new Workbook();
+  const sheet = workbook.getSheet(0);
+  try {
+    sheet.setCell("A1", 0);
+    sheet.setCellStyle("A1", { alignment: { horizontal: "left" }, numberFormat: { formatString: "0.000000000" } });
+    sheet.setCell("B1", 45000);
+    sheet.setCellStyle("B1", { numberFormat: { formatString: "yyyy-mm-dd" } });
+    sheet.setFormula("C1", "=B1+1");
+    sheet.setCell("D1", "45000");
+    sheet.setCellStyle("D1", { alignment: { horizontal: "right" } });
+    workbook.calculate();
+
+    const rows = getFormattedViewportRows(sheet);
+    const expected = [0, 45000, 45001, undefined];
+    assert.deepEqual(rows[0].cells.map(cell => cell.numericValue), expected);
+    assert.deepEqual(expected.map((_, col) => getCellValueInfo(sheet, 0, col).numericValue), expected);
   } finally {
     sheet.free();
     workbook.free();
