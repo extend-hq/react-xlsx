@@ -29,6 +29,7 @@ import { getCellValueInfo, type CellGeneralAlignment } from "./cell-alignment";
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from "./range-reference";
 import { resolveWorkbookColor, resolveWorkbookFillStyle } from "./colors";
 import { buildConditionalIcon } from "./conditional-icons";
+import { resolveConditionalRuleThreshold } from "./conditional-thresholds";
 import { useXlsxViewerController, XlsxFileSizeLimitExceededError } from "./controller";
 import type { ValueEdit } from "./value-edit";
 import { HiddenRangeMarker, hiddenRangeEnds } from "./hidden-range-marker";
@@ -64,7 +65,6 @@ import type {
   XlsxCellEditorContext,
   XlsxCellRange,
   XlsxContextMenuContext,
-  XlsxConditionalFormatValueObject,
   XlsxDisplayedCellFormatter,
   XlsxFormControl,
   XlsxFormControlKindInput,
@@ -5906,48 +5906,29 @@ function buildConditionalFormatRuleKey(rule: XlsxSheetData["conditionalFormatRul
     .join("|")}`;
 }
 
-function resolveConditionalRuleThreshold(
-  threshold: XlsxConditionalFormatValueObject | undefined,
-  numericValues: number[]
+function getConditionalRuleValues(
+  rule: XlsxSheetData["conditionalFormatRules"][number],
+  worksheet: Worksheet,
+  metricsCache: Map<string, Float64Array>
 ) {
-  if (!threshold) {
-    return null;
+  const cacheKey = buildConditionalFormatRuleKey(rule);
+  let ruleValues = metricsCache.get(cacheKey);
+  if (!ruleValues) {
+    const values: number[] = [];
+    for (const range of rule.ranges) {
+      for (let row = range.start.row; row <= range.end.row; row += 1) {
+        for (let col = range.start.col; col <= range.end.col; col += 1) {
+          const value = getCellNumericValue(worksheet, row, col);
+          if (value !== null) {
+            values.push(value);
+          }
+        }
+      }
+    }
+    ruleValues = Float64Array.from(values).sort();
+    metricsCache.set(cacheKey, ruleValues);
   }
-
-  const fallbackValue = typeof threshold.value === "number" ? threshold.value : null;
-  const thresholdType = threshold.type.trim().toLowerCase();
-  if (thresholdType === "num" || thresholdType === "formula") {
-    return fallbackValue;
-  }
-
-  if (numericValues.length === 0) {
-    return fallbackValue;
-  }
-
-  const minValue = Math.min(...numericValues);
-  const maxValue = Math.max(...numericValues);
-  if (thresholdType === "min") {
-    return minValue;
-  }
-  if (thresholdType === "max") {
-    return maxValue;
-  }
-  // Excel's automatic data bar axis anchors the scale at zero: the minimum is
-  // zero unless the range holds negative values and the maximum is zero unless
-  // it holds positive values, so all-positive data gets bars proportional to
-  // the cell value rather than to its distance from the smallest value.
-  if (thresholdType === "automin" || thresholdType === "automaticmin") {
-    return Math.min(0, minValue);
-  }
-  if (thresholdType === "automax" || thresholdType === "automaticmax") {
-    return Math.max(0, maxValue);
-  }
-
-  if ((thresholdType === "percent" || thresholdType === "percentile") && fallbackValue !== null) {
-    return minValue + (maxValue - minValue) * (fallbackValue / 100);
-  }
-
-  return fallbackValue;
+  return ruleValues;
 }
 
 function parseConditionalFormulaLiteral(formula: string) {
@@ -6675,7 +6656,7 @@ function resolveConditionalDataBarForCell(
   col: number,
   worksheet: Worksheet,
   sheet: XlsxSheetData | null | undefined,
-  metricsCache: Map<string, number[]>
+  metricsCache: Map<string, Float64Array>
 ): CellRenderData["conditionalDataBar"] {
   const rules = sheet?.conditionalFormatRules ?? [];
   const matchingRule = rules.find(
@@ -6691,23 +6672,7 @@ function resolveConditionalDataBarForCell(
     return null;
   }
 
-  const cacheKey = buildConditionalFormatRuleKey(matchingRule);
-  let ruleValues = metricsCache.get(cacheKey);
-  if (!ruleValues) {
-    ruleValues = matchingRule.ranges.flatMap((range) => {
-      const values: number[] = [];
-      for (let targetRow = range.start.row; targetRow <= range.end.row; targetRow += 1) {
-        for (let targetCol = range.start.col; targetCol <= range.end.col; targetCol += 1) {
-          const value = getCellNumericValue(worksheet, targetRow, targetCol);
-          if (value !== null) {
-            values.push(value);
-          }
-        }
-      }
-      return values;
-    });
-    metricsCache.set(cacheKey, ruleValues);
-  }
+  const ruleValues = getConditionalRuleValues(matchingRule, worksheet, metricsCache);
 
   const minValue = resolveConditionalRuleThreshold(matchingRule.cfvos[0], ruleValues);
   const maxValue = resolveConditionalRuleThreshold(matchingRule.cfvos[matchingRule.cfvos.length - 1], ruleValues);
@@ -6742,7 +6707,7 @@ function resolveConditionalColorScaleForCell(
   col: number,
   worksheet: Worksheet,
   sheet: XlsxSheetData | null | undefined,
-  metricsCache: Map<string, number[]>
+  metricsCache: Map<string, Float64Array>
 ): CellRenderData["conditionalColorScale"] {
   const rules = sheet?.conditionalFormatRules ?? [];
   const matchingRule = rules.find(
@@ -6758,23 +6723,7 @@ function resolveConditionalColorScaleForCell(
     return null;
   }
 
-  const cacheKey = buildConditionalFormatRuleKey(matchingRule);
-  let ruleValues = metricsCache.get(cacheKey);
-  if (!ruleValues) {
-    ruleValues = matchingRule.ranges.flatMap((range) => {
-      const values: number[] = [];
-      for (let targetRow = range.start.row; targetRow <= range.end.row; targetRow += 1) {
-        for (let targetCol = range.start.col; targetCol <= range.end.col; targetCol += 1) {
-          const value = getCellNumericValue(worksheet, targetRow, targetCol);
-          if (value !== null) {
-            values.push(value);
-          }
-        }
-      }
-      return values;
-    });
-    metricsCache.set(cacheKey, ruleValues);
-  }
+  const ruleValues = getConditionalRuleValues(matchingRule, worksheet, metricsCache);
 
   const colors = matchingRule.colors
     .map((color) => resolveWorkbookColor(color, sheet?.themePalette))
@@ -6792,7 +6741,10 @@ function resolveConditionalColorScaleForCell(
     const startValue = thresholds[index] ?? thresholds[0];
     const endValue = thresholds[index + 1] ?? thresholds[thresholds.length - 1];
     if (numericValue <= endValue || index === segments - 1) {
-      const ratio = endValue === startValue ? 1 : (numericValue - startValue) / (endValue - startValue);
+      // When the midpoint is the minimum too, cells with that value keep the
+      // minimum's color, unless every cell has it.
+      const tiedRatio = index === 0 && numericValue < thresholds[segments] ? 0 : 1;
+      const ratio = endValue === startValue ? tiedRatio : (numericValue - startValue) / (endValue - startValue);
       resolvedColor = mixRgbColor(colors[index] ?? colors[0], colors[index + 1] ?? colors[colors.length - 1], Math.max(0, Math.min(1, ratio)));
       break;
     }
@@ -6806,7 +6758,7 @@ function resolveConditionalIconForCell(
   col: number,
   worksheet: Worksheet,
   sheet: XlsxSheetData | null | undefined,
-  metricsCache: Map<string, number[]>
+  metricsCache: Map<string, Float64Array>
 ): CellRenderData["conditionalIcon"] {
   const rules = sheet?.conditionalFormatRules ?? [];
   const matchingRule = rules.find(
@@ -6822,23 +6774,7 @@ function resolveConditionalIconForCell(
     return null;
   }
 
-  const cacheKey = buildConditionalFormatRuleKey(matchingRule);
-  let ruleValues = metricsCache.get(cacheKey);
-  if (!ruleValues) {
-    ruleValues = matchingRule.ranges.flatMap((range) => {
-      const values: number[] = [];
-      for (let targetRow = range.start.row; targetRow <= range.end.row; targetRow += 1) {
-        for (let targetCol = range.start.col; targetCol <= range.end.col; targetCol += 1) {
-          const value = getCellNumericValue(worksheet, targetRow, targetCol);
-          if (value !== null) {
-            values.push(value);
-          }
-        }
-      }
-      return values;
-    });
-    metricsCache.set(cacheKey, ruleValues);
-  }
+  const ruleValues = getConditionalRuleValues(matchingRule, worksheet, metricsCache);
 
   const thresholds = matchingRule.cfvos.map((threshold) => resolveConditionalRuleThreshold(threshold, ruleValues));
   let selectedIndex = 0;
@@ -7731,7 +7667,7 @@ function XlsxGrid({
   const cellRenderCacheRef = React.useRef(new Map<string, CellRenderData>());
   const cellBaseRawStyleCacheRef = React.useRef(new Map<string, Record<string, unknown> | null>());
   const mergedBorderOverlayCacheRef = React.useRef(new Map<string, Record<string, unknown> | null>());
-  const conditionalFormatMetricsCacheRef = React.useRef(new Map<string, number[]>());
+  const conditionalFormatMetricsCacheRef = React.useRef(new Map<string, Float64Array>());
   const resizeStateRef = React.useRef<
     | {
         actualIndex: number;
@@ -18875,7 +18811,7 @@ export function useXlsxViewerThumbnails(
           context.fillRect(0, 0, rowHeaderWidth, headerHeight);
         }
 
-        const conditionalFormatMetricsCache = new Map<string, number[]>();
+        const conditionalFormatMetricsCache = new Map<string, Float64Array>();
         const cellRenderCache = new Map<string, CellRenderData>();
         const getCellData = (row: number, col: number): CellRenderData => {
           const cacheKey = `${row}:${col}`;
