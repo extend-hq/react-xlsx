@@ -430,6 +430,8 @@ export interface XlsxDisplayedCell extends XlsxCopiedCell {
 export type XlsxDisplayedCellFormatter = (cell: XlsxDisplayedCell) => string | null | undefined;
 
 export interface XlsxCopyOptions {
+  /** The cells are being cut: pasted within the viewer, their formulas keep their references, as in Excel. */
+  cut?: boolean;
   /** Formats the copied cells for this copy only, in place of the controller's `formatCopiedCell`. */
   formatCell?: XlsxCopiedCellFormatter;
 }

@@ -1,5 +1,6 @@
 import type { Worksheet } from "./duke-sheets/generated/duke_sheets_wasm.js";
-import type { XlsxCopiedCell, XlsxCopiedCellFormatter } from "./types";
+import { moveFormulaReferences } from "./formula-references.ts";
+import type { XlsxCellAddress, XlsxCopiedCell, XlsxCopiedCellFormatter } from "./types";
 
 /** A cell's stored value, as opposed to the text its number format displays. */
 export type ClipboardRawValue = string | number | boolean | null;
@@ -52,6 +53,14 @@ export function readPayloadCell(cell: unknown): { numberFormat: ClipboardNumberF
   const fields = cell && typeof cell === "object" ? cell as Record<string, unknown> : {};
   const value = "raw" in fields && isRawValue(fields.raw) ? fields.raw ?? "" : String(fields.value ?? "");
   return { numberFormat: "numberFormat" in fields ? parseClipboardNumberFormat(fields.numberFormat) : undefined, value };
+}
+
+/** The formula a structured payload's cell puts in `to`: a copied one moves its references, a cut one keeps them. */
+export function pastedFormula(cell: { formula: string; from?: unknown }, to: XlsxCellAddress): string {
+  const { row, col } = (cell.from ?? {}) as Partial<XlsxCellAddress>;
+  return Number.isInteger(row) && Number.isInteger(col)
+    ? moveFormulaReferences(cell.formula, { row: row!, col: col! }, to)
+    : cell.formula;
 }
 
 function parseClipboardNumberFormat(value: unknown): ClipboardNumberFormat | null {

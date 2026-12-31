@@ -884,6 +884,8 @@ await controller.copySelectionToClipboard({
 });
 ```
 
+A formula pasted within the viewer moves its relative references, as in Excel. For a custom **Cut** item, pass `cut: true` so the pasted formulas keep theirs.
+
 ## Pasting from Excel
 
 Excel-to-viewer paste runs entirely in the browser. No native helper, local clipboard server, host adapter, or operating-system detection is required. Enable editing, select the destination cell, copy an object in desktop Excel, and press **Cmd+V** on macOS or **Ctrl+V** on Windows in the worksheet. The cell context menu also offers Paste.

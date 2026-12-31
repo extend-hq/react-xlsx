@@ -3,7 +3,7 @@ import type { XlsxCellAddress, XlsxParsedRange } from "./types";
 export const XLSX_MAX_ROWS = 1_048_576;
 export const XLSX_MAX_COLUMNS = 16_384;
 
-function parseColumn(value: string): number | null {
+export function parseColumn(value: string): number | null {
   let column = 0;
   for (const character of value.toUpperCase()) {
     column = column * 26 + character.charCodeAt(0) - 64;
@@ -106,7 +106,7 @@ export function parseXlsxRange(reference: string): XlsxParsedRange | null {
   return null;
 }
 
-function columnLabel(col: number): string {
+export function columnLabel(col: number): string {
   let label = "";
   let nextValue = col;
 

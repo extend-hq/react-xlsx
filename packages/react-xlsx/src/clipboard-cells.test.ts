@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { initSync, Workbook } from "./duke-sheets/generated/duke_sheets_wasm.js";
-import { clipboardNumberFormat, copiedCellText, readClipboardRawValue, readPayloadCell, setNumberFormatAt, workerRowRawValue } from "./clipboard-cells.ts";
+import { clipboardNumberFormat, copiedCellText, pastedFormula, readClipboardRawValue, readPayloadCell, setNumberFormatAt, workerRowRawValue } from "./clipboard-cells.ts";
 import type { XlsxCopiedCell } from "./types.ts";
 
 initSync({
@@ -90,6 +90,13 @@ test("payload cells from older versions or other pages paste their display text"
   assert.deepEqual(readPayloadCell({ raw: null, numberFormat: null, value: "" }), { numberFormat: null, value: "" });
   assert.deepEqual(readPayloadCell({ raw: 1, numberFormat: { formatString: 7 }, value: "1" }), { numberFormat: null, value: 1 });
   assert.deepEqual(readPayloadCell(42), { numberFormat: undefined, value: "" });
+});
+
+test("a copied formula moves its references and a cut one keeps them", () => {
+  const to = { row: 4, col: 3 };
+  assert.equal(pastedFormula({ formula: "=B2*C$2", from: { row: 1, col: 3 } }, to), "=B5*C$2");
+  assert.equal(pastedFormula({ formula: "=B2*C$2" }, to), "=B2*C$2");
+  assert.equal(pastedFormula({ formula: "=B2*C$2", from: { row: "1", col: 3 } }, to), "=B2*C$2");
 });
 
 test("resetting the number format of an unstyled cell gives it no style", () => {

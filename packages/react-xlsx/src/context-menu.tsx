@@ -287,7 +287,7 @@ export function XlsxContextMenu({
           break;
         case "copy":
         case "cut": {
-          const copied = await controller.copySelectionToClipboard();
+          const copied = await controller.copySelectionToClipboard({ cut: id === "cut" });
           if (!copied) throw new MenuActionError("clipboardCopyUnavailable");
           if (!isCurrent()) return false;
           if (id === "cut") controller.clearSelectedCells();
