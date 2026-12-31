@@ -14,7 +14,7 @@ import { loadWorkbookImageAssets } from "./workbook-assets";
 import { localizeCellNumber } from "./number-locale";
 import { resolveMessages } from "./messages";
 import { validateCellEdit, writeCellEdit, writeValue, writeFormula, applyInputNumberFormat, coerceUserEnteredValue, getUserEnteredFormula, isTextCell, normalizeFormulaReferences, parseClipboardText, quoteClipboardField } from "./cell-input";
-import { clipboardNumberFormat, copiedCellText, readClipboardRawValue, readPayloadCell, setNumberFormatAt, workerRowRawValue, type ClipboardNumberFormat, type ClipboardRawValue } from "./clipboard-cells";
+import { clipboardNumberFormat, copiedCellText, pastedFormula, readClipboardRawValue, readPayloadCell, setNumberFormatAt, workerRowRawValue, type ClipboardNumberFormat, type ClipboardRawValue } from "./clipboard-cells";
 import { displayedCellText, savedResultRaw } from "./displayed-cells";
 import { loadSpreadsheetFonts } from "./spreadsheet-fonts";
 import * as React from "react";
@@ -25,6 +25,7 @@ import { applyChartSeriesFormula, buildChartSeriesFormula, refreshChartRenderSou
 import { resolveWorkbookColor, resolveWorkbookFillStyle } from "./colors";
 import { pxToOfficeColumnWidth, pxToSheetColumnWidth, rectToImageAnchor, refreshWorkbookFormControls, resolveContentSheetAxisPixels, resolveWorksheetDefaultColumnWidthPixels, resolveWorksheetDefaultRowHeightPixels, resolveWorksheetMergeMetadata, resolveSheetColumnWidthPixels, resolveRenderedSheetAxisPixels, resolveSheetRowHeightPixels, resizeImageRect, revokeWorkbookImageAssets, updateWorkbookImageAnchor, xlsxAnchorToDukeDrawingAnchor, type WorkbookImageAssets, type WorkbookImageSheetOrigin } from "./images";
 import { safeCalculate, tryRecalculate } from "./safe-calculate";
+import { moveFormulaReferences } from "./formula-references";
 import { cellAddressToA1, parseXlsxRange, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from "./range-reference";
 import { expandHighlightedRange } from "./range-highlight";
 import { getSheetsWasmModule } from "./wasm";
@@ -210,6 +211,8 @@ function exportChanges(stack: HistoryStack) {
 type ClipboardMatrixCell = {
   colOffset: number;
   formula: string | null;
+  /** The copied cell; absent in a cut, whose formulas keep their references, and in payloads written before it was added. */
+  from?: XlsxCellAddress;
   /** Source number format; absent in payloads written before it was added. */
   numberFormat?: ClipboardNumberFormat | null;
   /** Stored value; absent in payloads written before it was added. */
@@ -2456,6 +2459,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
         payload.cells.push({
           colOffset,
           formula,
+          from: options?.cut ? undefined : { row, col },
           numberFormat: clipboardNumberFormat(rawStyle),
           raw,
           rowOffset,
@@ -3162,6 +3166,9 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       return;
     }
 
+    // Cells on other sheets do not move with the row.
+    const ownName = worksheet.name.toLowerCase();
+    const movesWithRow = (sheetName: string | null) => sheetName === null || sheetName.toLowerCase() === ownName;
     const mutations: RangeCellMutation[] = [];
     for (let rowOffset = 0; rowOffset < rows.length; rowOffset += 1) {
       const targetRow = dataStartRow + rowOffset;
@@ -3173,12 +3180,15 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
 
       for (let colOffset = 0; colOffset <= endCol - startCol; colOffset += 1) {
         const before = beforeRow.cells[colOffset];
-        const after = sourceRow.cells[colOffset];
-        if (!before || !after) {
+        const source = sourceRow.cells[colOffset];
+        if (!before || !source) {
           continue;
         }
 
         const cell = { row: targetRow, col: startCol + colOffset };
+        const after = source.formula
+          ? { ...source, formula: moveFormulaReferences(source.formula, { ...cell, row: sourceRow.index }, cell, movesWithRow) }
+          : source;
         applyCellMutationState(worksheet, cell, after);
         mutations.push({
           after,
@@ -4325,7 +4335,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
         const sourceStyle = cloneCellStyle(worksheet.getCellStyleAt(sourceRow, sourceCol));
 
         if (sourceFormula) {
-          worksheet.setFormula(cellAddressToA1(targetCell), sourceFormula);
+          worksheet.setFormula(cellAddressToA1(targetCell), moveFormulaReferences(sourceFormula, { row: sourceRow, col: sourceCol }, targetCell));
         } else {
           const sourceValue = normalizeCellValue(worksheet.getCellAt(sourceRow, sourceCol).toJs());
           worksheet.setCell(cellAddressToA1(targetCell), sourceValue);
@@ -4636,7 +4646,7 @@ export function useXlsxViewerController(options: UseXlsxViewerControllerOptions)
       const pasted = readPayloadCell(cell);
 
       if (cell.formula) {
-        worksheet.setFormula(cellAddressToA1(nextCell), cell.formula);
+        worksheet.setFormula(cellAddressToA1(nextCell), pastedFormula({ ...cell, formula: cell.formula }, nextCell));
         if (pasted.numberFormat !== undefined) {
           setNumberFormatAt(worksheet, nextCell.row, nextCell.col, pasted.numberFormat);
         }

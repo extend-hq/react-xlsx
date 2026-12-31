@@ -1,5 +1,5 @@
-import { parseXlsxRange } from "./range-reference.ts";
-import type { XlsxParsedRange } from "./types";
+import { columnLabel, parseColumn, parseXlsxRange, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from "./range-reference.ts";
+import type { XlsxCellAddress, XlsxParsedRange } from "./types";
 
 const REFERENCE_COLORS = ["#3472c9", "#c53645", "#9b4dbb", "#258447", "#b97812", "#16858e"];
 const CELL = String.raw`\$?[A-Z]{1,3}\$?[1-9]\d{0,6}`;
@@ -80,4 +80,59 @@ export function getFormulaReferences(value: string, sheetName: string): FormulaR
     }
   }
   return references;
+}
+
+const WORD = String.raw`[\p{L}\p{N}_.\\]`;
+/** A formula's text, names, table columns and references, so that only the last are moved. */
+const MOVABLE = new RegExp(
+  [
+    `"(?:[^"]|"")*"`,
+    // The sheet can be in another workbook ([1]Rates!A1) or a span of sheets (Jan:Mar!A1).
+    String.raw`(?:(?<sheet>'(?:[^']|'')+'|(?:\[[^\]]*\])?${WORD}+(?::${WORD}+)?)!)?` +
+      String.raw`(?<address>${CELL}(?::${CELL})?|${COLUMN}:${COLUMN}|${ROW}:${ROW})(?!${WORD}|[(!\[])`,
+    `'(?:[^']|'')*'`,
+    String.raw`\[(?:'.|[^\[\]']|\[(?:'.|[^\]'])*\])*\]`,
+    String.raw`(?:${WORD}|\$)+`
+  ].join("|"),
+  "giu"
+);
+
+/** Moves one corner of a reference (A1, A or 1), or returns null when it leaves the sheet. */
+function moveCorner(corner: string, rows: number, cols: number): string | null {
+  const [, colPin, letters, rowPin, digits] = /^(\$?(?=[a-z]))?([a-z]*)(\$?)(\d*)$/i.exec(corner)!;
+  let moved = "";
+  if (letters) {
+    const col = parseColumn(letters)! + (colPin ? 0 : cols);
+    if (col < 0 || col >= XLSX_MAX_COLUMNS) return null;
+    moved += `${colPin ?? ""}${columnLabel(col)}`;
+  }
+  if (digits) {
+    const row = Number(digits) + (rowPin ? 0 : rows);
+    if (row < 1 || row > XLSX_MAX_ROWS) return null;
+    moved += `${rowPin}${row}`;
+  }
+  return moved;
+}
+
+/**
+ * Moves a formula's references as Excel does when its cell is copied to another one: relative ones move by the
+ * distance between the two cells, parts pinned with $ stay, and a reference that leaves the sheet becomes #REF!.
+ * `moves` picks the references to move by the sheet they name (null when they name none); by default all do.
+ */
+export function moveFormulaReferences(
+  formula: string,
+  from: XlsxCellAddress,
+  to: XlsxCellAddress,
+  moves: (sheetName: string | null) => boolean = () => true
+): string {
+  const rows = to.row - from.row;
+  const cols = to.col - from.col;
+  if (!rows && !cols) return formula;
+  return formula.replace(MOVABLE, (token: string, ...rest) => {
+    const { address, sheet } = rest.at(-1) as { address?: string; sheet?: string };
+    if (!address || !parseXlsxRange(address)) return token;
+    if (!moves(sheet?.replace(/^'|'$/g, "").replaceAll("''", "'") ?? null)) return token;
+    const corners = address.split(":").map(corner => moveCorner(corner, rows, cols));
+    return corners.includes(null) ? "#REF!" : token.slice(0, -address.length) + corners.join(":");
+  });
 }
